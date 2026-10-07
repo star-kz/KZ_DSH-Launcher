@@ -1,0 +1,58 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>DSH-Launcher</AssemblyName>
+    <ApplicationIcon>DSH_ICO.ico</ApplicationIcon>
+    <!-- 管理员启动（UAC 提权声明，亦是杀软信任信号之一） -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Remove="CurrentDaytime.png" />
+    <Content Include="migrate-sessions.mjs" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="dsh-compat-patch.mjs" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="texture\*.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="contrib\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 注意: 根目录 CurrentDaytime.png 不嵌入资源——代码从 texture\ 目录按文件加载(昼夜切换走文件系统)，嵌入是死资源 -->
+    <Resource Include="DSH_ICO.ico" />
+  </ItemGroup>
+
+  <!-- 构建后自动把启动器产物同步到 DSH 打包根目录，随后即可运行其内的 打包安装包.bat 生成安装包。 -->
+  <Target Name="DeployToDshGui" AfterTargets="Build">
+    <PropertyGroup>
+      <DshGuiDir>D:\AI_Workplace\DeepSeek Harness GUI</DshGuiDir>
+    </PropertyGroup>
+    <ItemGroup>
+      <DshLauncherOutput Include="$(OutputPath)DSH-Launcher.exe" />
+      <DshLauncherOutput Include="$(OutputPath)DSH-Launcher.dll" />
+      <DshLauncherOutput Include="$(OutputPath)DSH-Launcher.deps.json" />
+      <DshLauncherOutput Include="$(OutputPath)DSH-Launcher.runtimeconfig.json" />
+      <DshLauncherOutput Include="$(OutputPath)DSH-Launcher.pdb" />
+    </ItemGroup>
+    <Message Importance="high" Text="[K_launcher] 正在同步启动器产物到 $(DshGuiDir) ..." />
+    <Copy SourceFiles="@(DshLauncherOutput)" DestinationFolder="$(DshGuiDir)" SkipUnchangedFiles="false" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\DSH_ICO.ico" DestinationFolder="$(DshGuiDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\migrate-sessions.mjs" DestinationFolder="$(DshGuiDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\dsh-compat-patch.mjs" DestinationFolder="$(DshGuiDir)" SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <ContribFiles Include="$(MSBuildProjectDirectory)\contrib\**" />
+    </ItemGroup>
+    <Copy SourceFiles="@(ContribFiles)" DestinationFolder="$(DshGuiDir)\contrib\%(RecursiveDir)" SkipUnchangedFiles="true" />
+    <MakeDir Directories="$(DshGuiDir)\texture" />
+	 <Copy SourceFiles="$(MSBuildProjectDirectory)\texture\Background_0.png" DestinationFolder="$(DshGuiDir)\texture" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\texture\Background_1.png" DestinationFolder="$(DshGuiDir)\texture" SkipUnchangedFiles="true" />
+	  <Copy SourceFiles="$(MSBuildProjectDirectory)\texture\CurrentDaytime.png" DestinationFolder="$(DshGuiDir)\texture" SkipUnchangedFiles="true" />
+	  <Copy SourceFiles="$(MSBuildProjectDirectory)\texture\CurrentNight.png" DestinationFolder="$(DshGuiDir)\texture" SkipUnchangedFiles="true" />
+
+  </Target>
+
+</Project>

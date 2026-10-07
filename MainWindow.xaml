@@ -1,0 +1,517 @@
+<Window x:Class="K_launcher.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="KZ的DSH Launcher"
+        Width="1200" Height="800"
+        MinWidth="900" MinHeight="600"
+        Background="#FF0B0B2A"
+        WindowStartupLocation="CenterScreen"
+          Closing="Window_Closing">
+
+    <!-- 主题画刷：ApplyUiTheme 昼夜切换时只改这些资源的 Color，所有 DynamicResource 引用自动跟随（F18/F24 主题资源化） -->
+    <Window.Resources>
+        <!-- 面板背景为极淡渐变（F19 伪亚克力质感；夜间默认改为更通透的蓝黑） -->
+        <LinearGradientBrush x:Key="PanelBgBrush" StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#A612121E" Offset="0"/>
+            <GradientStop Color="#96101018" Offset="1"/>
+        </LinearGradientBrush>
+        <SolidColorBrush x:Key="PanelStrokeBrush" Color="#4A444466"/>
+        <SolidColorBrush x:Key="TitleFgBrush" Color="#80FFFFFF"/>
+        <SolidColorBrush x:Key="ConsoleBgBrush" Color="#BF070A12"/>
+        <SolidColorBrush x:Key="ConsoleFgBrush" Color="#FF9AFF9A"/>
+        <SolidColorBrush x:Key="ListBgBrush" Color="#BF0B0E1C"/>
+        <SolidColorBrush x:Key="ListFgBrush" Color="#FFFFFFFF"/>
+        <SolidColorBrush x:Key="BaseFgBrush" Color="#CCFFFFFF"/>
+        <SolidColorBrush x:Key="CardBgBrush" Color="#14FFFFFF"/>
+        <SolidColorBrush x:Key="CardHoverBrush" Color="#26FFFFFF"/>
+        <SolidColorBrush x:Key="AccentBrush" Color="#7C3AED"/>
+        <SolidColorBrush x:Key="SuffixBrush" Color="#4DA6FF"/>
+        <SolidColorBrush x:Key="DescBrush" Color="#CCFFFFFF"/>
+        <SolidColorBrush x:Key="SkeletonBrush" Color="#33FFFFFF"/>
+        <SolidColorBrush x:Key="SkeletonBrush2" Color="#26FFFFFF"/>
+        <!-- 语义色（F25 配色换代）：状态/胶囊/按钮统一引用 -->
+        <SolidColorBrush x:Key="SuccessBrush" Color="#4ADE80"/>
+        <SolidColorBrush x:Key="WarningBrush" Color="#FBBF24"/>
+        <SolidColorBrush x:Key="DangerBrush" Color="#F87171"/>
+        <SolidColorBrush x:Key="InfoBrush" Color="#60A5FA"/>
+        <SolidColorBrush x:Key="AccentSubtleBrush" Color="#338B5CF6"/>
+
+        <!-- 三层质感主按钮模板：底层=按钮自身 Background（TemplateBinding），中层顶部 1px 内高光，顶层悬停/禁用薄纱；圆角 8 -->
+        <Style x:Key="PrimaryButton" TargetType="Button">
+            <Setter Property="Padding" Value="14,0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border x:Name="BtnBg" CornerRadius="8" Background="{TemplateBinding Background}"/>
+                            <Border CornerRadius="8,8,0,0" Height="1" VerticalAlignment="Top" Margin="1,1,1,0"
+                                    Background="#33FFFFFF" IsHitTestVisible="False"/>
+                            <Border x:Name="BtnHoverVeil" CornerRadius="8" Background="#1AFFFFFF" Opacity="0" IsHitTestVisible="False"/>
+                            <Border x:Name="BtnDisabledVeil" CornerRadius="8" Background="#66000000" Opacity="0" IsHitTestVisible="False"/>
+                            <ContentPresenter Margin="{TemplateBinding Padding}"
+                                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Opacity" TargetName="BtnHoverVeil" Value="1"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" TargetName="BtnDisabledVeil" Value="1"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <!-- 背景铺满整个窗口 -->
+    <Grid x:Name="RootGrid">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="16*"/>
+            <RowDefinition Height="869*"/>
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="36*"/>
+            <ColumnDefinition Width="5*"/>
+            <ColumnDefinition Width="1159*"/>
+        </Grid.ColumnDefinitions>
+        <!-- 背景层：黑夜/白天两张图，切换时交叉淡化 -->
+        <Image x:Name="BgNightLayer" Grid.RowSpan="2" Grid.ColumnSpan="3"
+               Stretch="UniformToFill" IsHitTestVisible="False" Opacity="1"/>
+        <Image x:Name="BgDayLayer" Grid.RowSpan="2" Grid.ColumnSpan="3"
+               Stretch="UniformToFill" IsHitTestVisible="False" Opacity="0"/>
+
+
+        <!-- Viewbox：固定 1200x800 的设计尺寸，窗口变化时整块 UI 等比缩放（文字也缩放） -->
+        <Viewbox Stretch="Uniform" Grid.ColumnSpan="3" Grid.RowSpan="2">
+            <Grid Width="1200" Height="786" VerticalAlignment="Top">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <!-- 主区域：左侧 终端，右侧 显示屏（版本/插件）+ 侧边栏 -->
+                <Grid Grid.Row="0" Margin="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="2*"/>
+                        <ColumnDefinition Width="1*"/>
+                        <ColumnDefinition Width="104"/>
+                    </Grid.ColumnDefinitions>
+                    <!-- 左侧 终端（圆角 12 + 顶部 1px 高光） -->
+                    <Border x:Name="TerminalBorder" Grid.Column="0" Margin="0,0,8,0" Background="{DynamicResource PanelBgBrush}" BorderBrush="{DynamicResource PanelStrokeBrush}" BorderThickness="1" CornerRadius="12">
+                        <Grid>
+                            <Grid Margin="0,9,0,0">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <Grid Grid.Row="0" Margin="12,8">
+                                    <TextBlock x:Name="TerminalTitle" Text="终端" Foreground="{DynamicResource TitleFgBrush}" FontSize="14" FontWeight="Bold" VerticalAlignment="Center"/>
+                                    <!-- 进度条/取消/撤销 chip 的容器（状态灯左边，程序化填充） -->
+                                    <StackPanel x:Name="StatusActionPanel" Orientation="Horizontal" HorizontalAlignment="Left" Margin="44,0,0,0" VerticalAlignment="Center"/>
+                                    <!-- F16 web 三态状态灯：绿呼吸=运行中 / 琥珀快闪=启动中 / 灰=已停止 -->
+                                    <StackPanel x:Name="WebStatusPanel" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" ToolTip="DSH Web 运行状态">
+                                        <Grid Width="18" Height="18" VerticalAlignment="Center">
+                                            <!-- 静态光晕（Z 序在灯珠之下；颜色暂为静态主题紫，lead 后续接管动态） -->
+                                            <Ellipse x:Name="WebStatusGlow" Width="18" Height="18" Fill="#668B5CF6" Opacity="0.45" IsHitTestVisible="False">
+                                                <Ellipse.Effect>
+                                                    <DropShadowEffect Color="#8B5CF6" BlurRadius="12" ShadowDepth="0" Opacity="0.7"/>
+                                                </Ellipse.Effect>
+                                            </Ellipse>
+                                            <Ellipse x:Name="WebStatusDot" Width="10" Height="10" Fill="#FF888888" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                                        </Grid>
+                                        <TextBlock x:Name="WebStatusText" Text="已停止" FontSize="11" Foreground="{DynamicResource TitleFgBrush}" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Grid>
+                                <TextBox x:Name="ConsoleBox" Grid.Row="1" Margin="12,0,12,12"
+                                         Background="{DynamicResource ConsoleBgBrush}" Foreground="{DynamicResource ConsoleFgBrush}" FontFamily="Cascadia Mono" FontSize="13"
+                                         IsReadOnly="True" TextWrapping="Wrap"
+                                         VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                                         PreviewMouseLeftButtonDown="ConsoleBox_PreviewMouseLeftButtonDown"
+                                         MouseMove="ConsoleBox_MouseMove" />
+                            </Grid>
+                            <!-- 面板顶部 1px 高光 -->
+                            <Border Height="1" VerticalAlignment="Top" Margin="1,1,1,0" CornerRadius="12,12,0,0"
+                                    Background="#14FFFFFF" IsHitTestVisible="False"/>
+                        </Grid>
+                    </Border>
+                    <!-- 昼夜切换（胶囊轨道：52x32；透明热区按钮盖最上层；代码会把 NightOrDaytimeSwitch_Border.Background 设成图标刷，可盖住轨道底） -->
+
+                    <Grid Grid.Column="1" Grid.Row="0" Margin="16,10,16,620">
+                        <Border x:Name="NightOrDaytimeSwitch_Border" Width="83" Height="48" CornerRadius="16"
+                                Background="#40000000" BorderBrush="#33FFFFFF" BorderThickness="1"
+                                Opacity="1" IsHitTestVisible="False"
+                                HorizontalAlignment="Left" VerticalAlignment="Center" Margin="238,0,0,0"/>
+                        <!-- 圆形滑钮：白→主题紫渐变 + 主题紫光晕；初始靠右=夜间位置（lead 后续写滑动代码） -->
+                        <Border x:Name="NightSwitchKnob" Width="40" Height="40" CornerRadius="16,16,16,16"
+                                IsHitTestVisible="False"
+                                HorizontalAlignment="Left" VerticalAlignment="Center" Margin="278,0,0,0">
+                            <Border.Background>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                    <GradientStop Color="#FFFFFFFF" Offset="0"/>
+                                    <GradientStop Color="#FF8B5CF6" Offset="1"/>
+                                </LinearGradientBrush>
+                            </Border.Background>
+                            <Border.Effect>
+                                <DropShadowEffect Color="#8B5CF6" BlurRadius="10" ShadowDepth="0" Opacity="0.6"/>
+                            </Border.Effect>
+                        </Border>
+                        <Border x:Name="NightOrDaytimeSwitch_Border2" Width="86" Height="48" CornerRadius="16"
+                                Background="#1AFFFFFF" Opacity="0" IsHitTestVisible="False"
+                                HorizontalAlignment="Left" VerticalAlignment="Center" Margin="236,0,0,0"/>
+                        <Button x:Name="NightOrDaytimeSwitch" Margin="237,0,0,0" Opacity="0"
+                                HorizontalAlignment="Left" VerticalAlignment="Center"
+                                Click="NightOrDaytimeSwitch_Click"
+                                MouseEnter="NightOrDaytimeSwitch_MouseEnter"
+                                MouseLeave="NightOrDaytimeSwitch_MouseLeave"
+                                Cursor="Hand" BorderThickness="0" FontSize="14" Width="86" Height="48" Background="Transparent"/>
+
+                    </Grid>
+                    <!-- 显示屏：版本 / 插件列表（圆角 12 + 顶部 1px 高光） -->
+                    <Border x:Name="DisplayBorder" Background="{DynamicResource PanelBgBrush}" BorderBrush="{DynamicResource PanelStrokeBrush}" BorderThickness="1" CornerRadius="12" Margin="709,78,8,0" Grid.ColumnSpan="2">
+                        <Grid>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="117*"/>
+                                    <ColumnDefinition Width="4*"/>
+                                    <ColumnDefinition Width="8*"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <TextBlock Grid.Row="0" x:Name="RightPanelTitle" Text="可用的DSH 版本 (双击进入GitHub)" Foreground="{DynamicResource TitleFgBrush}" FontSize="14" FontWeight="Bold" Margin="12,10,12,8" IsEnabled="False" Grid.ColumnSpan="3"/>
+                                <!-- 插件获取模式专用：标题下方搜索框（回车 / 右侧按钮触发搜索） -->
+                                <Grid x:Name="SearchBar" Grid.Row="1" Grid.ColumnSpan="3" Margin="12,0,12,6" Visibility="Collapsed">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="PluginSearchBox" Grid.Column="0" Margin="0,0,6,0" FontSize="12"
+                                              VerticalContentAlignment="Center"
+                                              KeyDown="PluginSearchBox_KeyDown"
+                                              BorderThickness="0,0,0,1" BorderBrush="#4A444466"
+                                              Foreground="#FFFFFFFF" Background="#BF0A0A16"/>
+                                    <Button x:Name="PluginSearchButton" Grid.Column="1" Content="搜索" Width="62" Height="24" FontSize="12"
+                                            Style="{StaticResource PrimaryButton}"
+                                             Click="PluginSearchButton_Click"
+                                             Background="#60A5FA" Foreground="White" BorderThickness="0"/>
+                                </Grid>
+                                <ListBox x:Name="VersionList" Grid.Row="2" Margin="12,0,12,12" SelectionMode="Extended"
+                                          Background="{DynamicResource ListBgBrush}" Foreground="{DynamicResource ListFgBrush}" BorderThickness="0" FontSize="13"
+                                          ScrollViewer.VerticalScrollBarVisibility="Auto" Grid.ColumnSpan="3"
+                                          PreviewMouseLeftButtonDown="VersionList_PreviewMouseLeftButtonDown"
+                                          PreviewMouseWheel="VersionList_PreviewMouseWheel"
+                                            MouseDoubleClick="VersionList_MouseDoubleClick">
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <!-- F18 卡片化条目：圆角卡片 + 类型图标 + 状态胶囊 + 悬停辉光/选中竖条反馈；State=Skeleton 时显示扫光占位(F20) -->
+                                            <Border x:Name="Card" CornerRadius="8" Margin="1,1.5"
+                                                    Background="{DynamicResource CardBgBrush}" BorderThickness="1" BorderBrush="Transparent"
+                                                    ToolTip="{Binding Desc}">
+                                                <Grid>
+                                                    <!-- 悬停辉光叠加层（150ms 淡入淡出，见 DataTemplate.Triggers） -->
+                                                    <Border x:Name="HoverGlow" CornerRadius="7" Background="{DynamicResource CardHoverBrush}"
+                                                            Opacity="0" IsHitTestVisible="False"/>
+                                                    <!-- 选中态左侧 3px 主题紫竖条 -->
+                                                    <Border x:Name="SelectBar" Width="3" CornerRadius="1.5" Margin="2,6,0,6"
+                                                            HorizontalAlignment="Left" Background="{DynamicResource AccentBrush}"
+                                                            Visibility="Collapsed" IsHitTestVisible="False"/>
+                                                    <Grid Margin="10,3.5">
+                                                        <Grid.RowDefinitions>
+                                                            <RowDefinition Height="Auto"/>
+                                                            <RowDefinition Height="Auto"/>
+                                                        </Grid.RowDefinitions>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+
+                                                        <!-- 骨架屏占位（扫光加载动画：亮带在圆角条内往复扫过，Border 圆角负责裁剪） -->
+                                                        <StackPanel x:Name="SkeletonContent" Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="2" Visibility="Collapsed">
+                                                            <Border Height="12" Width="220" HorizontalAlignment="Left" CornerRadius="6" Background="{DynamicResource SkeletonBrush}">
+                                                                <Border x:Name="SkelShine1" Width="80" HorizontalAlignment="Left" IsHitTestVisible="False">
+                                                                    <Border.RenderTransform>
+                                                                        <TranslateTransform X="-220"/>
+                                                                    </Border.RenderTransform>
+                                                                    <Border.Background>
+                                                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.35">
+                                                                            <GradientStop Color="#00FFFFFF" Offset="0"/>
+                                                                            <GradientStop Color="#44FFFFFF" Offset="0.5"/>
+                                                                            <GradientStop Color="#00FFFFFF" Offset="1"/>
+                                                                        </LinearGradientBrush>
+                                                                    </Border.Background>
+                                                                </Border>
+                                                            </Border>
+                                                            <Border Height="10" Width="140" HorizontalAlignment="Left" Margin="0,6,0,0" CornerRadius="5" Background="{DynamicResource SkeletonBrush2}">
+                                                                <Border x:Name="SkelShine2" Width="60" HorizontalAlignment="Left" IsHitTestVisible="False">
+                                                                    <Border.RenderTransform>
+                                                                        <TranslateTransform X="-220"/>
+                                                                    </Border.RenderTransform>
+                                                                    <Border.Background>
+                                                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.35">
+                                                                            <GradientStop Color="#00FFFFFF" Offset="0"/>
+                                                                            <GradientStop Color="#44FFFFFF" Offset="0.5"/>
+                                                                            <GradientStop Color="#00FFFFFF" Offset="1"/>
+                                                                        </LinearGradientBrush>
+                                                                    </Border.Background>
+                                                                </Border>
+                                                            </Border>
+                                                        </StackPanel>
+
+                                                        <!-- 主行：类型图标 + 主文字（State 决定颜色） -->
+                                                        <StackPanel x:Name="MainLine" Grid.Row="0" Grid.Column="0" Orientation="Horizontal">
+                                                            <TextBlock Text="{Binding Icon}" FontSize="13" Margin="0,0,6,0" VerticalAlignment="Center"
+                                                                       FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Foreground="{DynamicResource ListFgBrush}"/>
+                                                            <TextBlock Text="{Binding Text}" VerticalAlignment="Center">
+                                                                <TextBlock.Style>
+                                                                    <Style TargetType="TextBlock">
+                                                                        <Setter Property="Foreground" Value="{DynamicResource ListFgBrush}"/>
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding State}" Value="Enabled">
+                                                                                <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}"/>
+                                                                            </DataTrigger>
+                                                                            <DataTrigger Binding="{Binding State}" Value="Disabled">
+                                                                                <Setter Property="Foreground" Value="{DynamicResource DangerBrush}"/>
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </TextBlock.Style>
+                                                            </TextBlock>
+                                                        </StackPanel>
+
+                                                        <!-- 右侧：状态胶囊（Suffix）+ 展开箭头（Segoe Fluent 图标：E70D=ChevronDown 折叠态 / E70E=ChevronUp 展开态） -->
+                                                        <StackPanel x:Name="SuffixPanel" Grid.Row="0" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                                            <Border x:Name="SuffixChip" CornerRadius="8" Padding="6,1" Background="{DynamicResource CardHoverBrush}">
+                                                                <Border.Style>
+                                                                    <Style TargetType="Border">
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding Suffix}" Value="{x:Null}">
+                                                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </Border.Style>
+                                                                <TextBlock Text="{Binding Suffix}" FontSize="10" Foreground="{DynamicResource SuffixBrush}"/>
+                                                            </Border>
+                                                            <TextBlock x:Name="ExpandArrow" Text="&#xE70D;" FontSize="12" Margin="8,0,0,0"
+                                                                       FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Foreground="{DynamicResource ListFgBrush}">
+                                                                <TextBlock.Style>
+                                                                    <Style TargetType="TextBlock">
+                                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding CanExpand}" Value="True">
+                                                                                <Setter Property="Visibility" Value="Visible"/>
+                                                                            </DataTrigger>
+                                                                            <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType={x:Type ListBoxItem}}}" Value="True">
+                                                                                <Setter Property="Text" Value="&#xE70E;"/>
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </TextBlock.Style>
+                                                            </TextBlock>
+                                                        </StackPanel>
+
+                                                        <!-- 选中条目时在下方显示介绍文本 -->
+                                                        <TextBlock x:Name="DescText" Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2"
+                                                                    Text="{Binding Desc}" TextWrapping="Wrap" FontSize="12"
+                                                                    Foreground="{DynamicResource DescBrush}" Margin="0,4,0,4">
+                                                            <TextBlock.Style>
+                                                                <Style TargetType="TextBlock">
+                                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                                    <Style.Triggers>
+                                                                        <MultiDataTrigger>
+                                                                            <MultiDataTrigger.Conditions>
+                                                                                <Condition Binding="{Binding CanExpand}" Value="True"/>
+                                                                                <Condition Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType={x:Type ListBoxItem}}}" Value="True"/>
+                                                                            </MultiDataTrigger.Conditions>
+                                                                            <Setter Property="Visibility" Value="Visible"/>
+                                                                        </MultiDataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </TextBlock.Style>
+                                                        </TextBlock>
+                                                    </Grid>
+                                                </Grid>
+                                                <Border.Style>
+                                                    <Style TargetType="Border">
+                                                        <Style.Triggers>
+                                                            <!-- 选中：主题紫描边 + 微上移 1px -->
+                                                            <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType={x:Type ListBoxItem}}}" Value="True">
+                                                                <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                                                                <Setter Property="RenderTransform">
+                                                                    <Setter.Value>
+                                                                        <TranslateTransform Y="-1"/>
+                                                                    </Setter.Value>
+                                                                </Setter>
+                                                            </DataTrigger>
+                                                            <!-- 骨架屏时禁提示；内容切换在 DataTemplate.Triggers（Style Setter 不允许 TargetName） -->
+                                                            <DataTrigger Binding="{Binding State}" Value="Skeleton">
+                                                                <Setter Property="ToolTip" Value="{x:Null}"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Border.Style>
+                                            </Border>
+                                            <DataTemplate.Triggers>
+                                                <!-- 悬停：HoverGlow 150ms 淡入/淡出（替代旧的瞬间换底） -->
+                                                <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType={x:Type ListBoxItem}}}" Value="True">
+                                                    <DataTrigger.EnterActions>
+                                                        <BeginStoryboard>
+                                                            <Storyboard>
+                                                                <DoubleAnimation Storyboard.TargetName="HoverGlow" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.15"/>
+                                                            </Storyboard>
+                                                        </BeginStoryboard>
+                                                    </DataTrigger.EnterActions>
+                                                    <DataTrigger.ExitActions>
+                                                        <BeginStoryboard>
+                                                            <Storyboard>
+                                                                <DoubleAnimation Storyboard.TargetName="HoverGlow" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.15"/>
+                                                            </Storyboard>
+                                                        </BeginStoryboard>
+                                                    </DataTrigger.ExitActions>
+                                                </DataTrigger>
+                                                <!-- 选中：显示左侧竖条 -->
+                                                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType={x:Type ListBoxItem}}}" Value="True">
+                                                    <Setter Property="Visibility" TargetName="SelectBar" Value="Visible"/>
+                                                </DataTrigger>
+                                                <!-- 骨架屏：隐藏正常内容、显示占位条并启动 1.4s 扫光循环 -->
+                                                <DataTrigger Binding="{Binding State}" Value="Skeleton">
+                                                    <Setter Property="Visibility" TargetName="MainLine" Value="Collapsed"/>
+                                                    <Setter Property="Visibility" TargetName="SuffixPanel" Value="Collapsed"/>
+                                                    <Setter Property="Visibility" TargetName="DescText" Value="Collapsed"/>
+                                                    <Setter Property="Visibility" TargetName="SkeletonContent" Value="Visible"/>
+                                                    <DataTrigger.EnterActions>
+                                                        <BeginStoryboard>
+                                                            <Storyboard RepeatBehavior="Forever">
+                                                                <DoubleAnimation Storyboard.TargetName="SkelShine1" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)" From="-220" To="220" Duration="0:0:1.4"/>
+                                                                <DoubleAnimation Storyboard.TargetName="SkelShine2" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)" From="-220" To="220" Duration="0:0:1.4"/>
+                                                            </Storyboard>
+                                                        </BeginStoryboard>
+                                                    </DataTrigger.EnterActions>
+                                                </DataTrigger>
+                                            </DataTemplate.Triggers>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                            </Grid>
+                            <!-- 面板顶部 1px 高光 -->
+                            <Border Height="1" VerticalAlignment="Top" Margin="1,1,1,0" CornerRadius="12,12,0,0"
+                                    Background="#14FFFFFF" IsHitTestVisible="False"/>
+                        </Grid>
+                    </Border>
+                    <!-- 侧边栏：圆圈循环滚动按钮，滚轮转动圈层，y 在 60~140 区间不透明，上下渐隐（圆角 12 + 顶部 1px 高光） -->
+                    <Border x:Name="SideBar" Grid.Column="2" Grid.Row="0" Width="104" Height="500"
+                             VerticalAlignment="Top" HorizontalAlignment="Left"
+                             Margin="0,51,0,0" Background="{DynamicResource PanelBgBrush}" BorderBrush="{DynamicResource PanelStrokeBrush}"
+                             BorderThickness="1" CornerRadius="12">
+                        <Grid>
+                            <Canvas x:Name="SideBarCanvas" Background="Transparent" MouseWheel="SideBar_MouseWheel">
+                                <!-- 竖直渐隐轨道线（Z 序在底，lead 后续在布局代码里精确定位） -->
+                                <Border x:Name="SideTrackLine" Width="2" Height="320" CornerRadius="1"
+                                        Canvas.Left="51" Canvas.Top="90" IsHitTestVisible="False">
+                                    <Border.Background>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                            <GradientStop Color="#008B5CF6" Offset="0"/>
+                                            <GradientStop Color="#338B5CF6" Offset="0.5"/>
+                                            <GradientStop Color="#008B5CF6" Offset="1"/>
+                                        </LinearGradientBrush>
+                                    </Border.Background>
+                                </Border>
+                                <!-- 轨道视觉中心定位珠 -->
+                                <Ellipse x:Name="SideCenterBead" Width="6" Height="6" Fill="#8B5CF6"
+                                         Canvas.Left="49" Canvas.Top="247" IsHitTestVisible="False">
+                                    <Ellipse.Effect>
+                                        <DropShadowEffect Color="#8B5CF6" BlurRadius="8" ShadowDepth="0" Opacity="0.8"/>
+                                    </Ellipse.Effect>
+                                </Ellipse>
+                                <Button x:Name="SideBtnVersions" Content="dsh版本列表" Click="SideBtnVersions_Click"
+                                        Style="{StaticResource PrimaryButton}" ToolTip="DSH 版本"
+                                         Width="92" Height="40" FontSize="12" BorderThickness="0"
+                                         Background="#7C3AED" Foreground="White"/>
+                                <Button x:Name="SideBtnPlugins" Content="插件列表" Click="SideBtnPlugins_Click"
+                                        Style="{StaticResource PrimaryButton}" ToolTip="插件管理"
+                                         Width="92" Height="40" FontSize="12" BorderThickness="0"
+                                         Background="#5F333333" Foreground="White"/>
+                                <Button x:Name="SideBtnFetch" Content="插件获取" Click="SideBtnFetch_Click"
+                                        Style="{StaticResource PrimaryButton}" ToolTip="获取插件"
+                                         Width="92" Height="40" FontSize="12" BorderThickness="0"
+                                         Background="#5F333333" Foreground="White"/>
+                                <Button x:Name="SideBtnSkills" Content="Skill管理" Click="SideBtnSkills_Click"
+                                        Style="{StaticResource PrimaryButton}" ToolTip="技能管理"
+                                         Width="92" Height="40" FontSize="12" BorderThickness="0"
+                                         Background="#5F333333" Foreground="White"/>
+                                <Button x:Name="SideBtnFetchSkills" Content="获取skill" Click="SideBtnFetchSkills_Click"
+                                        Style="{StaticResource PrimaryButton}" ToolTip="获取技能"
+                                         Width="92" Height="40" FontSize="12" BorderThickness="0"
+                                         Background="#5F333333" Foreground="White"/>
+                            </Canvas>
+                            <!-- 面板顶部 1px 高光 -->
+                            <Border Height="1" VerticalAlignment="Top" Margin="1,1,1,0" CornerRadius="12,12,0,0"
+                                    Background="#14FFFFFF" IsHitTestVisible="False"/>
+                        </Grid>
+                    </Border>
+                </Grid>
+
+                <!-- 底部：当前版本 + 操作按钮（固定高度 42px，确保各模式下按钮位置与大小一致） -->
+                <Grid Grid.Row="1" Margin="16,0,16,14" Height="42">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="440*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="79*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock x:Name="InstalledLabel" Text="当前安装的版本：" Foreground="{DynamicResource BaseFgBrush}" FontSize="14" VerticalAlignment="Center"/>
+                        <!-- 版本号胶囊：主题紫 20% 透明底 + Accent 文字（去品红底） -->
+                        <Border Padding="8,2" CornerRadius="9" Background="{DynamicResource AccentSubtleBrush}" VerticalAlignment="Center">
+                            <TextBlock x:Name="InstalledVerText" Text="读取中..." Foreground="{DynamicResource AccentBrush}" FontSize="14" FontWeight="Bold" TextAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
+                        <Button x:Name="TogglePluginButton" Content="禁用" Width="70" Height="36" Margin="0,0,10,0"
+                                Style="{StaticResource PrimaryButton}"
+                                  Visibility="Collapsed" IsEnabled="False" Click="TogglePluginButton_Click"
+                                  Background="#D4A017" Foreground="White" BorderThickness="0" FontSize="14"/>
+                        <Button x:Name="DeletePluginButton" Content="删除" Width="70" Height="36" Margin="0,0,10,0"
+                                Style="{StaticResource PrimaryButton}"
+                                  Visibility="Collapsed" IsEnabled="False" Click="DeletePluginButton_Click"
+                                  Background="#F87171" Foreground="White" BorderThickness="0" FontSize="14"/>
+                        <Button x:Name="UpdateButton" Content="更新" Width="110" Height="36" Margin="0,0,10,0"
+                                Style="{StaticResource PrimaryButton}"
+                                  IsEnabled="False" Click="UpdateButton_Click"
+                                  Background="#60A5FA" Foreground="White" BorderThickness="0" FontSize="14"/>
+                        <Button x:Name="UpdatePluginButton" Content="更新插件" Width="110" Height="36" Margin="0,0,10,0"
+                                Style="{StaticResource PrimaryButton}"
+                                  Visibility="Collapsed" IsEnabled="False" Click="UpdatePluginButton_Click"
+                                  Background="#FBBF24" Foreground="White" BorderThickness="0" FontSize="14"/>
+                        <Button x:Name="DownloadPluginButton" Content="下载" Width="80" Height="36" Margin="0,0,10,0"
+                                Style="{StaticResource PrimaryButton}"
+                                    Visibility="Collapsed" IsEnabled="False" Click="DownloadPluginButton_Click"
+                                    Background="#A78BFA" Foreground="White" BorderThickness="0" FontSize="14"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Grid.ColumnSpan="2" Margin="-410,0,10,0">
+                        <Button x:Name="StartButton" Content="启动" Click="StartButton_Click"
+                                Style="{StaticResource PrimaryButton}" Foreground="White" BorderThickness="0,0,0,0" FontSize="14" Margin="0,0,10,0" Width="113" Height="36">
+                            <Button.Background>
+                                <LinearGradientBrush EndPoint="0.5,1" StartPoint="0.5,0">
+                                    <GradientStop Color="#FFFFC8C8"/>
+                                    <GradientStop Color="#FF610082" Offset="1"/>
+                                </LinearGradientBrush>
+                            </Button.Background>
+                        </Button>
+                        <Button x:Name="ExitButton" Content="退出" Click="ExitButton_Click"
+                                Style="{StaticResource PrimaryButton}"
+                                Background="#F87171" Foreground="White" BorderThickness="0,0,0,0" FontSize="14" Width="77"/>
+                    </StackPanel>
+                </Grid>
+            </Grid>
+        </Viewbox>
+        <!-- 特效层：按钮点击气泡/波纹（置于最上层，不拦截输入） -->
+        <Canvas x:Name="FxLayer" Grid.RowSpan="2"
+                IsHitTestVisible="False" Margin="1,0,1,0" Grid.ColumnSpan="3" Height="785" VerticalAlignment="Top"/>
+    </Grid>
+</Window>

@@ -1,0 +1,20 @@
+{
+  "name": "dsh-settings-scope-shim",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "DSH 0.1.7 compatibility shim: re-provides the legacy client service 'settingsScope' (removed in 0.1.7) on top of the settings remote (describe/update + document-updated), so pre-0.1.7 plugins (e.g. dsh-image-gen) keep working.",
+  "exports": {
+    "./client": {
+      "default": "./client.js"
+    }
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  }
+}

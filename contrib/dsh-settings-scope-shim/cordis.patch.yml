@@ -1,0 +1,3 @@
+- insert:
+    - id: settings-scope-shim
+      name: dsh-settings-scope-shim

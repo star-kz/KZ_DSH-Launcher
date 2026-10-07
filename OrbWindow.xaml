@@ -1,0 +1,48 @@
+<Window x:Class="K_launcher.OrbWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="DSH Orb"
+        Width="64" Height="64"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        Topmost="True" ShowInTaskbar="False" ShowActivated="False"
+        ResizeMode="NoResize" SizeToContent="Manual">
+    <Grid x:Name="Root">
+        <!-- 碰撞箱：窗口 Background 留空(null)→透明 padding 区鼠标穿透点不到球；
+             只有球体(Ellipse 的填充+描边，正好圆形热区)接收点击/拖动。
+             光晕画在 padding 里，不再被窗口矩形边界截断。 -->
+        <Ellipse x:Name="Ball" Fill="#FFFFFFFF" Stroke="#FFF472B6" StrokeThickness="3.5" Margin="16"
+                 MouseLeftButtonDown="Ball_MouseLeftButtonDown"
+                 MouseLeftButtonUp="Ball_MouseLeftButtonUp"
+                 MouseRightButtonUp="Ball_MouseRightButtonUp"
+                 Cursor="SizeAll">
+            <Ellipse.Effect>
+                <DropShadowEffect Color="#F472B6" BlurRadius="14" ShadowDepth="0" Opacity="0.55"/>
+            </Ellipse.Effect>
+        </Ellipse>
+        <!-- 状态文字：写在球正中间，随球大小自动缩放；IsHitTestVisible=False 不挡球的点击 -->
+        <Viewbox Margin="20" Stretch="Uniform" IsHitTestVisible="False">
+            <TextBlock x:Name="StateText" Text="待机" FontWeight="SemiBold"
+                       Foreground="#FF9AA0B4" TextAlignment="Center"/>
+        </Viewbox>
+
+        <!-- 右键面板：球右侧弹出（大小滑条 / 隐藏 / 打开启动器） -->
+        <Popup x:Name="MenuPopup" Placement="Right" PlacementTarget="{Binding ElementName=Ball}"
+               StaysOpen="False" AllowsTransparency="True">
+            <Border Background="#F2141424" BorderBrush="#33FFFFFF" BorderThickness="1"
+                    CornerRadius="12" Padding="14,12" Margin="10,0,0,0">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="16" ShadowDepth="0" Opacity="0.4"/>
+                </Border.Effect>
+                <StackPanel Width="180">
+                    <TextBlock Text="悬浮球大小" Foreground="#E6E6F0" FontSize="12" Margin="0,0,0,4"/>
+                    <Slider x:Name="SizeSlider" Minimum="40" Maximum="160" Value="64"
+                            ValueChanged="SizeSlider_ValueChanged"/>
+                    <Button x:Name="HideBallButton" Content="隐藏悬浮球" Margin="0,10,0,6"
+                            Padding="8,5" Cursor="Hand" Click="HideBallButton_Click"/>
+                    <Button x:Name="OpenLauncherButton" Content="打开启动器"
+                            Padding="8,5" Cursor="Hand" Click="OpenLauncherButton_Click"/>
+                </StackPanel>
+            </Border>
+        </Popup>
+    </Grid>
+</Window>

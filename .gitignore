@@ -1,0 +1,36 @@
+# 构建产物
+bin/
+obj/
+out/
+
+# IDE
+.vs/
+*.user
+*.suo
+
+# 日志/临时
+*.log
+_shot.png
+*.tmp
+
+# 一次性探查/修复脚本与备份(不入库)
+cordis.patch.yml.bak-*
+cordis.patch.yml.before-*
+recovered/
+intro-video/
+video/
+tools/
+probe*.js
+scan*.js
+fix_tier*.js
+analyze_sessions.js
+diag_sessions.js
+dump*.js
+restore-sessions.ps1
+_edit_*.ps1
+_fix_*.ps1
+_make_video.py
+desc_*.md
+DS_ICO_OLD.ico
+DSH_ICO.ico
+/D

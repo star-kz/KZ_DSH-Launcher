@@ -1,0 +1,100 @@
+<Window x:Class="K_launcher.SplashWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Width="360" Height="200"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        WindowStartupLocation="CenterScreen" Topmost="True"
+        ResizeMode="NoResize" ShowInTaskbar="False"
+        Opacity="0">
+    <!-- F20 启动画面：深色半透明圆角面板，图标光晕浮动 + 双弧反向旋转 -->
+    <Border CornerRadius="16" Background="#E614141F"
+            BorderBrush="#33FFFFFF" BorderThickness="1"
+            RenderTransformOrigin="0.5,0.5">
+        <Border.RenderTransform>
+            <ScaleTransform x:Name="RootScale" ScaleX="0.94" ScaleY="0.94"/>
+        </Border.RenderTransform>
+        <Grid>
+            <!-- 顶部 1px 高光（中段亮、两端淡出） -->
+            <Border VerticalAlignment="Top" Height="1" Margin="14,0,14,0">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                        <GradientStop Color="#00FFFFFF" Offset="0"/>
+                        <GradientStop Color="#55FFFFFF" Offset="0.5"/>
+                        <GradientStop Color="#00FFFFFF" Offset="1"/>
+                    </LinearGradientBrush>
+                </Border.Background>
+            </Border>
+
+            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                <!-- 图标：紫色光晕 + 2s 上下缓动浮动 -->
+                <Image Source="/DSH_ICO.ico" Width="48" Height="48" Margin="0,0,0,10"
+                       HorizontalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                    <Image.Effect>
+                        <DropShadowEffect Color="#8B5CF6" BlurRadius="24" ShadowDepth="0" Opacity="0.85"/>
+                    </Image.Effect>
+                    <Image.RenderTransform>
+                        <TranslateTransform x:Name="FloatY" Y="0"/>
+                    </Image.RenderTransform>
+                    <Image.Triggers>
+                        <EventTrigger RoutedEvent="Loaded">
+                            <BeginStoryboard>
+                                <Storyboard>
+                                    <DoubleAnimation Storyboard.TargetName="FloatY" Storyboard.TargetProperty="Y"
+                                                     From="-4" To="4" Duration="0:0:2"
+                                                     AutoReverse="True" RepeatBehavior="Forever">
+                                        <DoubleAnimation.EasingFunction>
+                                            <SineEase EasingMode="EaseInOut"/>
+                                        </DoubleAnimation.EasingFunction>
+                                    </DoubleAnimation>
+                                </Storyboard>
+                            </BeginStoryboard>
+                        </EventTrigger>
+                    </Image.Triggers>
+                </Image>
+
+                <TextBlock Text="KZ的DSH Launcher" Foreground="#F2FFFFFF" FontSize="17"
+                           FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                <TextBlock x:Name="VerText" Foreground="#66FFFFFF" FontSize="11"
+                           Margin="0,3,0,14" HorizontalAlignment="Center"/>
+
+                <!-- 双弧反向旋转加载环：外弧 1.1s 顺时针，内弧 1.8s 逆时针 -->
+                <Grid Width="32" Height="32">
+                    <Ellipse Width="32" Height="32" Stroke="#CC8B5CF6" StrokeThickness="2.5"
+                             StrokeDashArray="14 8" RenderTransformOrigin="0.5,0.5"
+                             HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Ellipse.RenderTransform>
+                            <RotateTransform x:Name="SpinOuter" Angle="0"/>
+                        </Ellipse.RenderTransform>
+                        <Ellipse.Triggers>
+                            <EventTrigger RoutedEvent="Loaded">
+                                <BeginStoryboard>
+                                    <Storyboard RepeatBehavior="Forever">
+                                        <DoubleAnimation Storyboard.TargetName="SpinOuter" Storyboard.TargetProperty="Angle"
+                                                         From="0" To="360" Duration="0:0:1.1"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </EventTrigger>
+                        </Ellipse.Triggers>
+                    </Ellipse>
+                    <Ellipse Width="20" Height="20" Stroke="#66A78BFA" StrokeThickness="2"
+                             StrokeDashArray="9 6" RenderTransformOrigin="0.5,0.5"
+                             HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Ellipse.RenderTransform>
+                            <RotateTransform x:Name="SpinInner" Angle="0"/>
+                        </Ellipse.RenderTransform>
+                        <Ellipse.Triggers>
+                            <EventTrigger RoutedEvent="Loaded">
+                                <BeginStoryboard>
+                                    <Storyboard RepeatBehavior="Forever">
+                                        <DoubleAnimation Storyboard.TargetName="SpinInner" Storyboard.TargetProperty="Angle"
+                                                         From="360" To="0" Duration="0:0:1.8"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </EventTrigger>
+                        </Ellipse.Triggers>
+                    </Ellipse>
+                </Grid>
+            </StackPanel>
+        </Grid>
+    </Border>
+</Window>
