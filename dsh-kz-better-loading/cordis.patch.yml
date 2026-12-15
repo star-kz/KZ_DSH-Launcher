@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-kz-better-loading
+      name: '@k-launcher/dsh-kz-better-loading'
+      config: {}

@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
@@ -120,12 +120,67 @@ function adaptVisionControl() {
   replaceFile(file,before,before.replace(match,"(ctx[Symbol.for('cordis.root')] ?? ('root' in ctx ? ctx.root : ctx))"),file+'.dsh-compat.bak');
 }
 
+const loadingFiles = {"package.json":"{\n  \"name\": \"@k-launcher/dsh-kz-better-loading\",\n  \"version\": \"1.1.0\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"description\": \"Speeds up repeated DSH plugin inventory reads by reusing package display metadata.\",\n  \"engines\": { \"dsh\": \"0.3.0-rc.2\" },\n  \"exports\": {\n    \".\": \"./host.js\",\n    \"./package.json\": \"./package.json\",\n    \"./locale/*.json\": \"./locale/*.json\",\n    \"./icon\": \"./icon.svg\"\n  },\n  \"files\": [\"index.js\", \"host.js\", \"inventory-cache.mjs\", \"cordis.patch.yml\", \"locale\", \"icon.svg\"],\n  \"scripts\": { \"test\": \"node --test\" },\n  \"icon\": \"./icon.svg\",\n  \"dsh\": { \"bundle\": { \"patch\": \"./cordis.patch.yml\" } }\n}\n","index.js":"// Keep the initial entry point resolvable by Host processes that loaded 1.0.0.\nexport { name, inject, apply } from './host.js'\n","host.js":"import { installMetadataCache } from './inventory-cache.mjs'\n\nexport const name = 'dsh-kz-better-loading'\nexport const inject = ['pluginPackages']\n\nexport function apply(ctx) {\n  // Cordis returns a different traceable proxy at each use site. Only decorate\n  // this service instance, retaining each caller's original method receiver.\n  const proxy = ctx.get('pluginPackages')\n  const service = proxy[Symbol.for('cordis.original')] ?? proxy\n  let cache\n  ctx.effect(() => {\n    cache = installMetadataCache(service)\n    return cache\n  }, 'cache plugin display metadata')\n  ctx.on('plugin-manager/changed', () => cache.invalidate())\n  ctx.inject(['loader'], (scope) => {\n    scope.effect(() => warmLoader(scope.loader, proxy), 'warm configured plugin metadata')\n  })\n}\n\n// The Loader tree is the source used by pluginInventory.list. Warm only its\n// configured rows. No synchronous boot scan and no agent/preset construction.\nexport function warmLoader(loader, packages, delayMs = 4000, stepMs = 40) {\n  let rows\n  const timer = (fn, ms) => setTimeout(fn, ms).unref()\n  let handle = timer(next, delayMs)\n  function next() {\n    rows ??= loader.entries()[Symbol.iterator]()\n    const { value: row, done } = rows.next()\n    if (done) return\n    if (!row.options.group && row.parent.tree.ctx.baseUrl !== undefined) {\n      try { packages.metaOf(row.options.name, row.parent.tree.ctx.baseUrl) } catch { /* retry on demand */ }\n    }\n    handle = timer(next, stepMs)\n  }\n  return () => { clearTimeout(handle); rows = undefined }\n}\n","inventory-cache.mjs":"// rc.2's PluginLocalizedMeta consists of plain translation maps and an icon data URL.\n// Strings are immutable, so a hit can share even a large icon without copying its bytes.\nfunction copyMetadata(value) {\n  const copy = { ...value }\n  for (const field of ['title', 'description']) {\n    if (typeof copy[field] === 'object') copy[field] = { ...copy[field] }\n  }\n  return copy\n}\n\nexport function installMetadataCache(service, {\n  ttlMs = 30 * 60_000, refreshMs = 5 * 60_000, stepMs = 40,\n  maxEntries = 2048, maxBytes = 32 * 1024 * 1024,\n  now = () => performance.now(),\n} = {}) {\n  const descriptor = Object.getOwnPropertyDescriptor(service, 'metaOf')\n  const original = service.metaOf\n  const entries = new Map()\n  const pending = new Map()\n  let timer\n  let generation = service.resolution\n  let bytes = 0\n  let active = true\n\n  function remove(key) {\n    bytes -= entries.get(key).bytes\n    entries.delete(key)\n    pending.delete(key)\n  }\n\n  function invalidate() {\n    clearTimeout(timer)\n    timer = undefined\n    entries.clear()\n    pending.clear()\n    bytes = 0\n    generation = service.resolution\n  }\n\n  function scheduleRefresh() {\n    if (timer || !pending.size) return\n    timer = setTimeout(() => {\n      timer = undefined\n      if (generation !== service.resolution) return invalidate()\n      if (!pending.size) return\n      const [key, args] = pending.entries().next().value\n      remove(key)\n      // A failed background read stays evicted. A foreground caller gets a fresh attempt.\n      try { metaOf.call(service, ...args) } catch { /* retry on demand */ }\n      scheduleRefresh()\n    }, stepMs)\n    timer.unref()\n  }\n\n  function metaOf(specifier, parentURL) {\n    if (!active || typeof specifier !== 'string' || typeof parentURL !== 'string') {\n      return original.apply(this, arguments)\n    }\n    if (generation !== service.resolution) invalidate()\n    const key = JSON.stringify([specifier, parentURL])\n    const hit = entries.get(key)\n    if (hit && now() < hit.expires) {\n      if (now() >= hit.refresh && !pending.has(key)) {\n        pending.set(key, [specifier, parentURL])\n        scheduleRefresh()\n      }\n      return copyMetadata(hit.value)\n    }\n    if (hit) remove(key)\n\n    const value = original.apply(this, arguments)\n    if (!value || Object.keys(value).some(k => !['title', 'description', 'icon'].includes(k))) return value\n    const size = 2 * (key.length + JSON.stringify(value).length)\n    if (size > maxBytes || maxEntries < 1) return value\n    while (entries.size >= maxEntries || bytes + size > maxBytes) remove(entries.keys().next().value)\n    const created = now()\n    entries.set(key, { value: copyMetadata(value), bytes: size, expires: created + ttlMs, refresh: created + refreshMs })\n    bytes += size\n    return value\n  }\n\n  Object.defineProperty(service, 'metaOf', { configurable: true, writable: true, enumerable: descriptor?.enumerable ?? false, value: metaOf })\n  function dispose() {\n    active = false\n    invalidate()\n    generation = undefined\n    if (Object.getOwnPropertyDescriptor(service, 'metaOf')?.value !== metaOf) return\n    if (descriptor) Object.defineProperty(service, 'metaOf', descriptor)\n    else delete service.metaOf\n  }\n  return Object.assign(dispose, { invalidate })\n}\n","cordis.patch.yml":"- insert:\n    - id: dsh-kz-better-loading\n      name: '@k-launcher/dsh-kz-better-loading'\n      config: {}\n","locale/en.json":"{\n  \"meta\": {\n    \"title\": \"DSH-KZ-better-loading\",\n    \"description\": \"Loads configured plugin metadata gradually after startup and reuses it across inventory reads. Status stays live. Package manager changes clear the cache. Manual edits refresh in the background on access after 5 minutes, with a 30-minute limit.\"\n  }\n}\n","locale/zh.json":"{\n  \"meta\": {\n    \"title\": \"DSH-KZ-better-loading\",\n    \"description\": \"启动后分批预读已配置插件的名称、说明和图标，加快重复打开插件清单。运行状态实时读取，包管理器变更会清空缓存。手工修改资源后，缓存满 5 分钟再访问会在后台刷新，最长复用 30 分钟。\"\n  }\n}\n","icon.svg":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"36\" height=\"36\" viewBox=\"0 0 36 36\" fill=\"none\">\n  <g stroke=\"#5782d3\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n    <path d=\"m6 13 12-6 12 6-12 6zM6 19l12 6 4-2M6 25l12 6\"/>\n  </g>\n  <path d=\"m29 17-8 10h5l-2 7 9-12h-6z\" fill=\"#18aa93\"/>\n</svg>\n"}; // generated by embed-loading-plugin.mjs
+
+async function ensureLoadingDependency() {
+  const name = '@k-launcher/dsh-kz-better-loading';
+  const { withFileLock, writeFileAtomic } = requireRuntime('@deepseek-ai/dsh-atomic-write');
+  const file = path.join(profile, 'package.json');
+  fs.mkdirSync(profile, { recursive: true });
+  await withFileLock(file, async () => {
+    const digest = createHash('sha256').update(JSON.stringify(loadingFiles)).digest('hex').slice(0, 16);
+    const source = path.join(root, 'launcher-dependencies', digest, 'dsh-kz-better-loading');
+    const dest = path.join(profile, 'node_modules', name);
+    const pkg = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) : { name: 'dsh-profile-web', private: true };
+    const before = JSON.stringify(pkg);
+    pkg.dependencies ??= {};
+    pkg.dsh ??= {}; pkg.dsh.profile ??= { patchReload: 'live' };
+    const bundles = pkg.dsh.profile.bundles ??= ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'];
+    if (!Array.isArray(bundles)) throw Error('Invalid web profile bundles');
+    if (!bundles.includes(name)) bundles.push(name);
+    pkg.dependencies[name] = 'link:' + source.replaceAll('\\', '/');
+    for (const [rel, text] of Object.entries(loadingFiles)) {
+      const target = path.join(source, rel);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      if (!fs.existsSync(target) || fs.readFileSync(target, 'utf8') !== text) await writeFileAtomic(target, text, {mode:0o644});
+    }
+    fs.mkdirSync(path.dirname(dest), {recursive:true});
+    const existing = fs.lstatSync(dest, {throwIfNoEntry:false});
+    if (!existing || !existing.isSymbolicLink() || path.resolve(path.dirname(dest),fs.readlinkSync(dest)) !== source) {
+      const tmp = dest + '.' + randomUUID();
+      const backup = tmp + '.previous';
+      fs.symlinkSync(source,tmp,'junction');
+      try {
+        if (existing) fs.renameSync(dest,backup);
+        try { fs.renameSync(tmp,dest); } catch(error) { if(existing) fs.renameSync(backup,dest); throw error; }
+        if (existing?.isSymbolicLink()) fs.unlinkSync(backup);
+        else if (existing) console.log('Previous plugin directory preserved at ' + backup);
+      } finally { if(fs.lstatSync(tmp,{throwIfNoEntry:false})) fs.unlinkSync(tmp); }
+    }
+    if (JSON.stringify(pkg) !== before) await writeFileAtomic(file, JSON.stringify(pkg,null,2)+'\n', {mode:0o600});
+    const patch = path.join(profile,'cordis.patch.yml');
+    if (fs.existsSync(patch)) {
+      const yaml = requireRuntime('yaml');
+      const doc = yaml.parseDocument(fs.readFileSync(patch,'utf8'));
+      if(doc.errors.length) throw Error('Invalid profile patch: '+doc.errors[0].message);
+      let changed = false;
+      if (yaml.isSeq(doc.contents)) for (const row of doc.contents.items) {
+        if (yaml.isMap(row) && row.get('id') === 'dsh-kz-better-loading' && row.get('disabled') === true) {
+          row.set('disabled',false); changed = true;
+        }
+      }
+      if(changed) await writeFileAtomic(patch, String(doc), {mode:0o600});
+    }
+  }, {waitMs:30000});
+}
+
 function verifyEngine(range = manifest.engines?.node) {
   if (range && !requireRuntime('semver').satisfies(process.versions.node, range)) throw new Error(`DSH 需要 Node ${range}；当前 ${process.version} (${process.execPath})。`);
 }
 
 try {
   if (mode === 'engine') verifyEngine(process.argv[4]);
+  else if (mode === 'required') await ensureLoadingDependency();
   else if (mode === 'profile') await migrateAgentConfig();
   else if (mode === 'prepare') { verifyEngine(); await migrateAgentConfig(); adaptInspector(); adaptVisionControl(); }
   else if (mode === 'mirror') syncMirror();

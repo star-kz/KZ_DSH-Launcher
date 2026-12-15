@@ -6,5 +6,5 @@ namespace K_launcher;
 public static class AppVersion
 {
     /// <summary>当前启动器版本号（显示在窗口标题）。</summary>
-    public const string Version = "v3.1.0";
+    public const string Version = "v3.1.1";
 }

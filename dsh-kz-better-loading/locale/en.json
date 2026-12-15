@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSH-KZ-better-loading",
+    "description": "Loads configured plugin metadata gradually after startup and reuses it across inventory reads. Status stays live. Package manager changes clear the cache. Manual edits refresh in the background on access after 5 minutes, with a 30-minute limit."
+  }
+}

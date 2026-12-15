@@ -742,6 +742,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>内嵌进启动器的插件（直接装、不询问、缺失补回、不比版本）。</summary>
+    private const string RequiredLoadingPlugin = "@k-launcher/dsh-kz-better-loading";
     private static readonly string[] EmbeddedPlugins =
     {
         "@k-launcher/dsh-launcher-adapter",
@@ -2470,7 +2471,7 @@ public partial class MainWindow : Window
         if (_currentMode != CurrentModeCollection.DSH插件) return;
         var selectedPlugins = VersionList.SelectedItems.OfType<UiItem>()
             .Where(item => item.SkillName is null && item.Plugin is not null)
-            .Select(item => item.Plugin!).ToList();
+            .Select(item => item.Plugin!).Where(plugin => plugin.Name != RequiredLoadingPlugin).ToList();
         if (selectedPlugins.Count == 0) return;
 
         string names = string.Join("、", selectedPlugins.Take(6).Select(plugin => plugin.Name)) +
@@ -2544,7 +2545,7 @@ public partial class MainWindow : Window
         if (_paths is null || _busy || _currentMode != CurrentModeCollection.DSH插件) return;
         var selectedPlugins = VersionList.SelectedItems.OfType<UiItem>()
             .Where(item => item.SkillName is null && item.Plugin is not null)
-            .Select(item => item.Plugin!).ToList();
+            .Select(item => item.Plugin!).Where(plugin => plugin.Name != RequiredLoadingPlugin).ToList();
         if (selectedPlugins.Count == 0 || !selectedPlugins.Any(plugin => !plugin.IsLocal)) return;
 
         SetBusy(true);
@@ -2668,7 +2669,7 @@ public partial class MainWindow : Window
         if (_currentMode != CurrentModeCollection.DSH插件) return;
         var selectedPlugins = VersionList.SelectedItems.OfType<UiItem>()
             .Where(item => item.SkillName is null && item.Plugin is not null)
-            .Select(item => item.Plugin!).ToList();
+            .Select(item => item.Plugin!).Where(plugin => plugin.Name != RequiredLoadingPlugin).ToList();
         var toggleable = selectedPlugins.Where(plugin => plugin.CanToggle).ToList();
         bool? requestedPlugin = BatchOperationPlanner.SelectToggleTarget(toggleable.Select(plugin => plugin.IsEnabled));
         if (requestedPlugin is not { } enable) return;
@@ -2722,7 +2723,7 @@ public partial class MainWindow : Window
         bool fetchSkills = _currentMode == CurrentModeCollection.获取技能;
         var selectedPlugins = plugins
             ? selectedItems.Where(selected => selected.SkillName is null && selected.Plugin is not null)
-                .Select(selected => selected.Plugin!).ToList()
+                .Select(selected => selected.Plugin!).Where(plugin => plugin.Name != RequiredLoadingPlugin).ToList()
             : new List<PluginInfo>();
         var selectedSkills = skills
             ? selectedItems.Where(selected => selected.SkillName is not null).ToList()
