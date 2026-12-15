@@ -798,8 +798,15 @@ public static class PluginHealthService
                     "plugin --profile web allow-version \"" + pkgVer0 + "\" --dsh-version \"" + dshVer + "\" --accept-risk", ct).ConfigureAwait(false);
             }
             sb.AppendLine("重装 " + item.Name + " ...");
-            var r2 = await RunDshCliAsync(paths, "plugin --profile web add \"" + item.Name + "\"", ct).ConfigureAwait(false);
-            sb.AppendLine(r2.Code == 0 ? "重装完成 ✓" : "重装失败（exit " + r2.Code + "）: " + Tail(r2.Output));
+            string output = "";
+            var r2 = await PluginBuildApproval.InstallAsync(item.Name, async spec =>
+            {
+                var result = await RunDshCliAsync(paths, "plugin --profile web add \"" + spec + "\"", ct).ConfigureAwait(false);
+                output = result.Output;
+                return (result.Code, output);
+            }, keys => PluginBuildApproval.ApproveReviewedAsync(paths.Node, paths.Root, paths.ProfileWeb, keys,
+                msg => sb.AppendLine(msg), ct), ct).ConfigureAwait(false);
+            sb.AppendLine(r2.Code == 0 ? "重装完成 ✓" : "重装失败（exit " + r2.Code + "）: " + Tail(output));
             // 先授的豁免绑的是旧已装版本；若重装装上了不同版本，门禁照样拦——对实际装上的版本补授一次
             if (r2.Code == 0 && !string.IsNullOrWhiteSpace(dshVer))
             {

@@ -2,6 +2,34 @@ using K_launcher;
 
 var tests = new (string Name, Func<Task> Body)[]
 {
+    ("pnpm ignored builds retry only the same spec once", async () =>
+    {
+        const string output = "[ERR_PNPM_IGNORED_BUILDS] Ignored build scripts: protobufjs@7.6.6\r\nRun \"pnpm approve-builds\" to pick which dependencies should be allowed to run scripts.";
+        const string spec = "@huanlin/dsh-plugin-better-sidebar-plugin-office@0.1.2";
+        var attempts = new List<string>();
+        var approvals = new List<string>();
+        var r = await PluginBuildApproval.InstallAsync(spec,
+            s => { attempts.Add(s); return Task.FromResult((1, output)); },
+            keys => { approvals.AddRange(keys); return Task.FromResult(true); }, CancellationToken.None);
+        SequenceEqual(new[] { spec, spec }, attempts);
+        SequenceEqual(new[] { "protobufjs@7.6.6" }, approvals);
+        Equal(false, r.CanFallback);
+        Equal(1, r.Code);
+    }),
+    ("pnpm rejected approval ends the install", async () =>
+    {
+        int attempts = 0;
+        var r = await PluginBuildApproval.InstallAsync("pkg", s => { attempts++; return Task.FromResult((1, "[ERR_PNPM_IGNORED_BUILDS] Ignored build scripts: @scope/pkg@1.2.3-rc.1, protobufjs@7.6.6")); },
+            keys => { SequenceEqual(new[] { "@scope/pkg@1.2.3-rc.1", "protobufjs@7.6.6" }, keys); return Task.FromResult(false); }, CancellationToken.None);
+        Equal(1, attempts);
+        Equal(false, r.CanFallback);
+    }),
+    ("unversioned or wildcard entries stop the entire approval", async () =>
+    {
+        var r = await PluginBuildApproval.InstallAsync("pkg", s => Task.FromResult((1, "[ERR_PNPM_IGNORED_BUILDS] Ignored build scripts: safe@1.2.3, bad@*")),
+            keys => throw new Exception("unexpected approval"), CancellationToken.None);
+        Equal(false, r.CanFallback);
+    }),
     ("mixed toggle disables all", () => Sync(() => Equal(false, BatchOperationPlanner.SelectToggleTarget(new[] { true, false, true })))),
     ("all enabled toggle disables all", () => Sync(() => Equal(false, BatchOperationPlanner.SelectToggleTarget(new[] { true, true })))),
     ("all disabled toggle enables all", () => Sync(() => Equal(true, BatchOperationPlanner.SelectToggleTarget(new[] { false, false })))),

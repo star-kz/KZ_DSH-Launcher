@@ -1076,7 +1076,10 @@ public partial class MainWindow : Window
             {
                 Append("==== 安装 settingsScope 兼容层（dsh-settings-scope-shim） ====\n");
                 string args = "\"" + _paths.DshBin + "\" plugin --profile web add \"" + shimDir + "\"";
-                code = await RunStreamingAsync(_paths.Node, args, _paths.ProfileWeb, CancellationToken.None);
+                code = (await PluginBuildApproval.InstallAsync(shimDir,
+                    _ => RunStreamingCaptureAsync(_paths.Node, args, _paths.ProfileWeb, CancellationToken.None),
+                    keys => PluginBuildApproval.ApproveReviewedAsync(_paths.Node, _paths.Root, _paths.ProfileWeb, keys,
+                        msg => Append(msg + "\n"), CancellationToken.None), CancellationToken.None)).Code;
             }
             catch (Exception ex) { Append("!! [插件兼容] 兼容层安装异常: " + ex.Message + "\n"); return; }
             finally { s_profileIo.Release(); }
@@ -3145,7 +3148,7 @@ public partial class MainWindow : Window
                 {
                     Append("优先从 npm 安装 " + npmSpec + "（registry 包自带构建产物，避免 git 缺失）...\n");
                     var r = await RunDshPluginAddAsync(npmSpec);
-                    if (r.Code == 0) return 0;
+                    if (!r.CanFallback) return r.Code;
                     Append("npm 安装失败（exit " + r.Code + "），回退 GitHub 安装。\n");
                 }
             }
@@ -3191,7 +3194,7 @@ public partial class MainWindow : Window
                     {
                         Append("npm 上存在 " + npmSpec + "，优先从 npm 安装（registry 包自带构建产物，无需 git）...\n");
                         var gr = await RunDshPluginAddAsync(npmSpec);
-                        if (gr.Code == 0) return 0;
+                        if (!gr.CanFallback) return gr.Code;
                         Append("npm 安装失败（exit " + gr.Code + "），回退 GitHub 安装。\n");
                     }
                 }
@@ -3205,26 +3208,20 @@ public partial class MainWindow : Window
         return await InstallOriginalGithubSpecAsync(spec);
     }
 
-    /// <summary>只按原 GitHub spec 安装；registry 预检与批量保留路径共用 allowBuilds 重试。</summary>
     private async Task<int> InstallOriginalGithubSpecAsync(string spec)
     {
-        if (_opCts?.IsCancellationRequested == true) return -1;
         Append("从 GitHub 安装 " + spec + " ...\n");
-        var r2 = await RunDshPluginAddAsync(spec);
-        if (r2.Code == 0) return 0;
-
-        string? key = ExtractAllowBuildsKey(r2.Text);
-        if (key is null) return r2.Code;
-        if (_opCts?.IsCancellationRequested == true) return r2.Code;
-        Append("检测到 pnpm 需放行构建脚本，自动添加 allowBuilds 并重试...\n");
-        AddAllowBuildsEntry(key);
-        var r3 = await RunDshPluginAddAsync(spec);
-        if (r3.Code == 0) Append("放行后安装成功。\n");
-        else Append("放行后仍失败（exit " + r3.Code + "），请检查插件是否兼容当前 dsh 版本，可到插件列表里删除。\n");
-        return r3.Code;
+        return (await RunDshPluginAddAsync(spec)).Code;
     }
 
-    private async Task<(int Code, string Text)> RunDshPluginAddAsync(string spec, bool allowVerifiedLocalSpec = false)
+    private Task<(int Code, bool CanFallback)> RunDshPluginAddAsync(string spec, bool allowVerifiedLocalSpec = false)
+    {
+        var ct = _opCts?.Token ?? CancellationToken.None;
+        return PluginBuildApproval.InstallAsync(spec, s => RunPluginAddWithCompatibilityAsync(s, allowVerifiedLocalSpec),
+            keys => PluginBuildApproval.ApproveReviewedAsync(_paths!.Node, _paths.Root, _paths.ProfileWeb, keys, msg => Append(msg + "\n"), ct), ct);
+    }
+
+    private async Task<(int Code, string Text)> RunPluginAddWithCompatibilityAsync(string spec, bool allowVerifiedLocalSpec)
     {
         if (_paths is null) return (-1, "");
         bool verifiedLocal = allowVerifiedLocalSpec && BatchOperationPlanner.IsSafeLocalSpec(spec);
@@ -3315,44 +3312,6 @@ public partial class MainWindow : Window
         return (m.Groups["pkg"].Value, m.Groups["rt"].Value, peerSummary);
     }
 
-    private static string? ExtractAllowBuildsKey(string text)
-    {
-        if (string.IsNullOrWhiteSpace(text)) return null;
-        string? prev = null;
-        foreach (string raw in text.Split('\r', '\n'))
-        {
-            string line = raw.Trim();
-            if (prev == "allowBuilds:" && line.EndsWith(": true", StringComparison.Ordinal))
-                return line;
-            prev = line;
-        }
-        return null;
-    }
-
-    private void AddAllowBuildsEntry(string keyLine)
-    {
-        if (_paths is null) return;
-        string wy = Path.Combine(_paths.ProfileWeb, "pnpm-workspace.yaml");
-        var lines = new List<string>();
-        if (File.Exists(wy)) lines.AddRange(File.ReadAllLines(wy, Encoding.UTF8));
-        else lines.AddRange(new[] { "packages:", "  - .", "", "nodeLinker: hoisted", "autoInstallPeers: false" });
-
-        if (lines.Exists(l => l.Trim() == keyLine.Trim())) { Append("allowBuilds 条目已存在，跳过。\n"); return; }
-
-        int idx = lines.FindIndex(l => l.Trim() == "allowBuilds:");
-        if (idx >= 0)
-        {
-            lines.Insert(idx + 1, "  " + keyLine);
-        }
-        else
-        {
-            while (lines.Count > 0 && string.IsNullOrWhiteSpace(lines[lines.Count - 1])) lines.RemoveAt(lines.Count - 1);
-            lines.Add(""); lines.Add("allowBuilds:"); lines.Add("  " + keyLine);
-        }
-        File.WriteAllText(wy, string.Join("\n", lines) + "\n", new UTF8Encoding(false));
-        Append("已添加 allowBuilds 条目: " + keyLine + "\n");
-    }
-
     private void SetBusy(bool busy)
     {
         _busy = busy;
@@ -3401,8 +3360,8 @@ public partial class MainWindow : Window
         var psi = NewProcessStartInfo(file, args, cwd, outputEncoding ?? Encoding.UTF8);
         using var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
         var sb = new StringBuilder();
-        p.OutputDataReceived += (_, d) => { if (!string.IsNullOrEmpty(d.Data)) { sb.AppendLine(d.Data); Append(d.Data + "\n"); } };
-        p.ErrorDataReceived += (_, d) => { if (!string.IsNullOrEmpty(d.Data)) { sb.AppendLine(d.Data); Append(d.Data + "\n"); } };
+        p.OutputDataReceived += (_, d) => { if (!string.IsNullOrEmpty(d.Data)) { lock (sb) sb.AppendLine(d.Data); Append(d.Data + "\n"); } };
+        p.ErrorDataReceived += (_, d) => { if (!string.IsNullOrEmpty(d.Data)) { lock (sb) sb.AppendLine(d.Data); Append(d.Data + "\n"); } };
         p.Start();
         p.BeginOutputReadLine();
         p.BeginErrorReadLine();

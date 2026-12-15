@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\..\PluginBuildApproval.cs" Link="PluginBuildApproval.cs" />
     <Compile Include="..\..\BatchOperationPlanner.cs" Link="BatchOperationPlanner.cs" />
   </ItemGroup>
 </Project>
