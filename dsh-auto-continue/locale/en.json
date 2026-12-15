@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Auto Continue on Error",
+    "description": "Adds a retry button to turn-error banners (sends CONTINUE) and an auto-continue checkbox below the composer. Root sessions only; user cancels and normal completions are never touched."
+  }
+}

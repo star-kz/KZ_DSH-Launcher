@@ -1,0 +1,32 @@
+<Window x:Class="K_launcher.TrayMenuWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        Topmost="True" ShowInTaskbar="False" ShowActivated="False"
+        SizeToContent="WidthAndHeight" WindowStartupLocation="Manual"
+        FontFamily="幼圆, Microsoft YaHei UI"
+        PreviewKeyDown="Window_PreviewKeyDown" Deactivated="Window_Deactivated">
+    <Border x:Name="Card" Padding="7" Opacity="0">
+        <Border.Style>
+            <Style TargetType="Border">
+                <Setter Property="CornerRadius" Value="16"/>
+                <Setter Property="BorderBrush" Value="#668B5CF6"/>
+                <Setter Property="BorderThickness" Value="1.5"/>
+                <Setter Property="Background">
+                    <Setter.Value>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                            <GradientStop Color="#F2181830" Offset="0"/>
+                            <GradientStop Color="#F210101C" Offset="1"/>
+                        </LinearGradientBrush>
+                    </Setter.Value>
+                </Setter>
+                <Setter Property="Effect">
+                    <Setter.Value>
+                        <DropShadowEffect BlurRadius="24" ShadowDepth="0" Opacity="0.55" Color="#8B5CF6"/>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+        </Border.Style>
+        <StackPanel x:Name="ItemsHost" KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+    </Border>
+</Window>

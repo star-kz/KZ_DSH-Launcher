@@ -249,16 +249,17 @@ public partial class PluginHealthWindow : Window
         finally { SetActionBusy(false, null); }
     }
 
-    /// <summary>修复勾选的不兼容/损坏条目：不兼容→授予版本豁免；损坏→重装。逐条日志弹窗展示。</summary>
+    /// <summary>修复勾选条目：不兼容→豁免；损坏→重装；其余（含体检正常的）→尝试性断链修复（没事不动）。逐条日志弹窗展示。</summary>
     private async void RepairButton_Click(object sender, RoutedEventArgs e)
     {
-        var targets = _rows.Where(r => r.IsSelected &&
-            (r.Status == PluginHealthService.StatusIncompatible || r.Status == PluginHealthService.StatusBroken)).ToList();
-        if (targets.Count == 0) { StatusText.Text = "未勾选任何「不兼容/损坏」条目。"; return; }
+        var targets = _rows.Where(r => r.IsSelected && r.Status != PluginHealthService.StatusOrphan).ToList();
+        if (targets.Count == 0) { StatusText.Text = "未勾选任何插件条目（勾选用行首复选框）。"; return; }
         var confirm = System.Windows.MessageBox.Show(
             "将对 " + targets.Count + " 个条目尝试修复：\n" +
-            "  不兼容 → 授予版本豁免（重启 web 后生效）\n" +
-            "  损坏 → 重新安装\n\n确定继续？",
+            "  不兼容/已豁免 → 授予版本豁免（重启 web 后生效）\n" +
+            "  损坏 → 重新安装\n" +
+            "  其余（含体检正常的）→ 尝试性断链修复：\n" +
+            "    导入冒烟确诊才动、没事绝不修改、失败自动回滚\n\n确定继续？",
             "修复选中问题", MessageBoxButton.YesNo, MessageBoxImage.Question);
         if (confirm != MessageBoxResult.Yes) return;
 

@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="zh-CN" data-board="pink" data-mode="day">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>启动器设计展 · DeepSeek Harness</title>
+<style>
+  * { box-sizing: border-box }
+  :root {
+    --paper: #f8f6f1; --ink: #292824; --subtle: #625f58; --rule: #c9c5bc;
+    --accent: #913654; --mat: #e4c5c2; --mount-line: #ab8587;
+    --serif: "Noto Serif SC", "Songti SC", SimSun, STSong, serif;
+    --sans: Inter, "Microsoft YaHei", "PingFang SC", sans-serif;
+    --mono: "IBM Plex Mono", Consolas, monospace;
+    color-scheme: light;
+  }
+  :root[data-board="gold"] { --accent: #76551c; --mat: #daceb2; --mount-line: #9c885d }
+  :root[data-board="green"] { --accent: #245f46; --mat: #c6d4bd; --mount-line: #82977c }
+  :root[data-board="blue"] { --accent: #215e7c; --mat: #c6dce4; --mount-line: #84a1ad }
+  :root[data-mode="night"] { color-scheme: dark; --paper: #201f20; --ink: #f0eae0; --subtle: #c0b9b1; --rule: #504c49; --accent: #edacbe; --mat: #49323e; --mount-line: #926d80 }
+  :root[data-mode="night"][data-board="gold"] { --accent: #e7c781; --mat: #3a352c; --mount-line: #8b7857 }
+  :root[data-mode="night"][data-board="green"] { --accent: #a5d6b4; --mat: #2a4038; --mount-line: #6b9280 }
+  :root[data-mode="night"][data-board="blue"] { --accent: #9dd2e9; --mat: #2a3e4a; --mount-line: #688a9b }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.55 var(--sans) }
+  button, a { -webkit-tap-highlight-color: transparent }
+  button { font: inherit; color: inherit; cursor: pointer }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 4px }
+  .page { max-width: 1600px; margin: auto; padding: 0 clamp(18px,4.4vw,80px) }
+  header { display: flex; align-items: center; gap: 14px; padding: 23px 0; border-bottom: 1px solid var(--ink) }
+  .mark { display: grid; grid-template-columns: repeat(2,10px); gap: 3px; transform: rotate(-6deg) }
+  .mark i { height: 10px; background: var(--ink) } .mark i:first-child { background: var(--accent); border-radius: 9px 0 0 0 }
+  h1 { margin: 0; font: 600 20px/1.4 var(--serif); letter-spacing: .08em }
+  .imprint { margin-left: auto; font: 12px/1.4 var(--mono); letter-spacing: .04em; color: var(--subtle) }
+  .catalogue { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: clamp(8px,1.4vw,24px); margin: 24px 0 32px }
+  .tab { background: transparent; border: 0; border-bottom: 1px solid var(--rule); padding: 0 0 11px; text-align: left; min-width: 0; position: relative }
+  .tab::after { content: ""; position: absolute; inset: auto 0 -1px; height: 3px; background: var(--accent); transform: scaleX(0); transform-origin: left }
+  .tab[aria-selected="true"]::after { transform: scaleX(1) }
+  .sample { display: block; height: clamp(44px,5vw,72px); background-color: var(--mat); background-size: 700px auto; background-repeat: no-repeat; border: 1px solid #7773 }
+  .tab[data-key="pink"] .sample { background-position: 61% 0 }
+  .tab[data-key="gold"] .sample { background-position: left top }
+  .tab[data-key="green"] .sample { background-position: 72% top }
+  .tab[data-key="blue"] .sample { background-position: 69% top }
+  .tab-label { display: flex; align-items: baseline; gap: 12px; margin-top: 8px; font: 600 16px/1.6 var(--serif) }
+  .serial { font: 12px var(--mono); color: var(--subtle) }
+  .tab:is(:hover,[aria-selected="true"]) .tab-label { color: var(--accent) }
+
+
+
+
+
+
+
+  .modes { display: inline-flex; gap: 2px; margin-bottom: 12px; padding: 3px; border: 1px solid var(--rule); border-radius: 3px }
+  .modes button { display: flex; gap: 9px; align-items: center; min-height: 44px; padding: 0 15px; border: 0; border-radius: 1px; color: var(--ink); background: transparent; font-size: 14px }
+  .modes button[aria-pressed="true"] { background: var(--ink); color: var(--paper) }
+  .modes button:hover { box-shadow: inset 0 0 0 1px currentColor }
+  .day-icon, .night-icon { display: inline-block; width: 13px; height: 13px; border: 1px solid currentColor; border-radius: 50% }
+  .day-icon { outline: 1px dotted currentColor; outline-offset: 2px; transform: scale(.8) }
+  .night-icon { background: linear-gradient(90deg, currentColor 50%, transparent 50%); transform: rotate(-25deg) }
+  figure { margin: 0; min-width: 0 }
+  .mount { --inset: clamp(17px,2.4vw,42px); display: grid; place-items: center; padding: var(--inset); background: var(--mat); border: 1px solid var(--mount-line); position: relative; isolation: isolate }
+  .mount::before { content: ""; position: absolute; inset: calc(var(--inset) / 2); pointer-events: none; z-index: -1; border: 1px solid var(--mount-line); opacity: .55 }
+  [data-board="gold"] .mount::before { border: 3px double var(--mount-line) }
+  [data-board="blue"] .mount { background-image: linear-gradient(90deg,transparent 95%,var(--mount-line) 100%),linear-gradient(transparent 95%,var(--mount-line) 100%); background-size: 18px 18px }
+  [data-board="pink"] .mount { background-image: repeating-linear-gradient(0deg, transparent 0 20px,#ad718522 20px 21px) }
+  [data-board="green"] .mount { background-image: repeating-radial-gradient(ellipse at 86% -40%, transparent 0 15px,#75957644 16px,transparent 17px) }
+  .mount img { width: 100%; height: auto; display: block; box-shadow: 0 4px 16px #18111820 }
+  .mount:hover img { box-shadow: 0 5px 20px #18111835 }
+  figcaption { display: flex; align-items: center; gap: 12px; color: var(--subtle); font-size: 12px; min-height: 48px }
+  figcaption a { display: inline-flex; align-items: center; min-height: 44px; margin-left: auto; color: var(--ink); font-size: 14px; text-decoration-thickness: 1px; text-underline-offset: .25em }
+  .meta { font-family: var(--mono) }
+  footer { border-top: 1px solid var(--rule); margin: 24px 0 0; padding: 16px 0 24px; font-size: 12px; color: var(--subtle) }
+  kbd { font: 12px var(--mono) }
+  @media(min-width: 960px) { .mount img { max-width: max(520px,calc((100svh - 308px) * 1.527)) } }
+  @media(max-width: 820px) {
+
+    .catalogue { margin: 20px 0 24px }
+  }
+  @media(max-width: 560px) {
+    header { padding: 16px 0; gap: 10px } h1 { font-size: 18px }
+    .imprint { font-size: 10px; text-align: right; max-width: 13ch }
+    .catalogue { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px 14px }
+    .tab { display: flex; gap: 9px; align-items: center; padding: 0 0 6px; min-height: 48px }
+    .sample { width: 39px; height: 39px; flex: none; background-size: 370px auto }
+    .tab-label { margin: 0; font-size: 14px } .serial { display: none }
+
+    .modes button { padding: 0 9px; gap: 5px; font-size: 13px }
+    .meta { font-size: 11px } .description { margin-top: 2px }
+    .mount { --inset: 12px } footer { margin-top: 12px }
+  }
+  @media(prefers-reduced-motion: no-preference) { .tab::after { transition: transform .18s ease-out } }
+</style>
+</head>
+<body>
+<div class="page">
+  <header><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><h1>启动器设计展</h1><span class="imprint" lang="en">DeepSeek Harness Launcher</span></header>
+  <main>
+    <div class="catalogue" role="tablist" aria-label="选择展板">
+      <button class="tab" id="tab-pink" data-key="pink" role="tab" aria-controls="exhibit" aria-selected="true"><span class="sample" aria-hidden="true"></span><span class="tab-label"><span class="serial" aria-hidden="true">01</span>花笺编辑室</span></button>
+      <button class="tab" id="tab-gold" data-key="gold" role="tab" aria-controls="exhibit" aria-selected="false" tabindex="-1"><span class="sample" aria-hidden="true"></span><span class="tab-label"><span class="serial" aria-hidden="true">02</span>黑金剧院</span></button>
+      <button class="tab" id="tab-green" data-key="green" role="tab" aria-controls="exhibit" aria-selected="false" tabindex="-1"><span class="sample" aria-hidden="true"></span><span class="tab-label"><span class="serial" aria-hidden="true">03</span>青绿标本馆</span></button>
+      <button class="tab" id="tab-blue" data-key="blue" role="tab" aria-controls="exhibit" aria-selected="false" tabindex="-1"><span class="sample" aria-hidden="true"></span><span class="tab-label"><span class="serial" aria-hidden="true">04</span>天蓝航空站</span></button>
+    </div>
+    <section id="exhibit" class="exhibit" role="tabpanel" aria-labelledby="tab-pink">
+        <div class="modes" role="group" aria-label="展板光照"><button type="button" data-mode="day" aria-pressed="true"><i class="day-icon" aria-hidden="true"></i>日间</button><button type="button" data-mode="night" aria-pressed="false"><i class="night-icon" aria-hidden="true"></i>夜间</button></div>
+      <figure>
+        <a class="mount" id="preview" href="rendered/pink-day.png" aria-label="查看花笺编辑室日间原图"><img id="art" src="rendered/pink-day.png" width="1200" height="786" alt="花笺编辑室日间版的完整启动器界面"></a>
+        <figcaption><span id="caption" aria-live="polite">日间</span><span class="meta">1200 × 786</span><a id="tray" href="rendered/pink-day-tray.png">查看托盘菜单</a><a id="motion" href="rendered/pink-switch.webp">查看切换动效</a><a id="original" href="rendered/pink-day.png">查看原图&nbsp; ↗</a></figcaption>
+      </figure>
+    </section>
+  </main>
+  <footer>键盘浏览　<kbd>← →</kbd> 切换展板　<span aria-hidden="true">·</span>　<kbd>Tab</kbd> 选择控件，<kbd>Enter</kbd> 打开</footer>
+</div>
+<script>
+  const boards = [
+    { key: 'pink', name: '花笺编辑室' },
+    { key: 'gold', name: '黑金剧院' },
+    { key: 'green', name: '青绿标本馆' },
+    { key: 'blue', name: '天蓝航空站' }
+  ];
+  const tabs = [...document.querySelectorAll('.tab')];
+  const modes = [...document.querySelectorAll('.modes button')];
+  const root = document.documentElement;
+  const get = id => document.getElementById(id);
+  let current = 0;
+  let mode = 'day';
+
+  function render() {
+    const board = boards[current];
+    const light = mode === 'day' ? '日间' : '夜间';
+    const path = `rendered/${board.key}-${mode}.png`;
+    root.dataset.board = board.key;
+    root.dataset.mode = mode;
+    tabs.forEach((tab, index) => {
+      tab.setAttribute('aria-selected', String(index === current));
+      tab.tabIndex = index === current ? 0 : -1;
+      tab.querySelector('.sample').style.backgroundImage = `url("rendered/${tab.dataset.key}-${mode}.png")`;
+    });
+    modes.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.mode === mode)));
+    get('exhibit').setAttribute('aria-labelledby', tabs[current].id);
+    get('tray').href = `rendered/${board.key}-${mode}-tray.png`;
+    get('motion').href = `rendered/${board.key}-switch.webp`;
+    get('art').src = path;
+    get('art').alt = `${board.name}${light}版的完整启动器界面`;
+    get('preview').href = get('original').href = path;
+    get('preview').setAttribute('aria-label', `查看${board.name}${light}原图`);
+    get('caption').textContent = light;
+    document.title = `${board.name} · ${light} | 启动器设计展`;
+  }
+  function restore() {
+    const match = /^#(pink|gold|green|blue)-(day|night)$/.exec(location.hash);
+    current = match ? boards.findIndex(board => board.key === match[1]) : 0;
+    mode = match ? match[2] : 'day';
+    render();
+  }
+  function select(index, light = mode) {
+    current = index;
+    mode = light;
+    const hash = `#${boards[index].key}-${light}`;
+    if (hash !== location.hash) history.replaceState(null, '', hash);
+    render();
+  }
+  tabs.forEach((tab, index) => tab.addEventListener('click', () => select(index)));
+  modes.forEach(button => button.addEventListener('click', () => select(current, button.dataset.mode)));
+  document.addEventListener('keydown', event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const tabFocused = tabs.includes(document.activeElement);
+    let next;
+    if (event.key === 'ArrowRight') next = (current + 1) % boards.length;
+    else if (event.key === 'ArrowLeft') next = (current + boards.length - 1) % boards.length;
+    else if (tabFocused && event.key === 'Home') next = 0;
+    else if (tabFocused && event.key === 'End') next = boards.length - 1;
+    else return;
+    event.preventDefault();
+    select(next);
+    if (tabFocused) tabs[next].focus();
+  });
+  window.addEventListener('hashchange', restore);
+  restore();
+</script>
+</body>
+</html>

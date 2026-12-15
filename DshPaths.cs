@@ -9,8 +9,11 @@ public sealed class DshPaths
 {
     public string Root { get; }
     public string Home { get; }
-    public string Node { get; }
-    public string NpmCli { get; }
+    private readonly string _systemNode;
+    private readonly string _systemNpm;
+    private string PrivateNode => Path.Combine(Root, "launcher-runtime", "node-v24.22.3-win-x64", "node.exe");
+    public string Node => File.Exists(PrivateNode) ? PrivateNode : _systemNode;
+    public string NpmCli => File.Exists(PrivateNode) ? Path.Combine(Path.GetDirectoryName(PrivateNode)!, "node_modules", "npm", "bin", "npm-cli.js") : _systemNpm;
     public string DshBin { get; }
     public string DshPackageJson { get; }
     public string ProfileAi { get; }
@@ -21,8 +24,8 @@ public sealed class DshPaths
     {
         Root = root;
         Home = home;
-        Node = node;
-        NpmCli = npmCli;
+        _systemNode = node;
+        _systemNpm = npmCli;
         DshBin = Path.Combine(root, "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js");
         DshPackageJson = Path.Combine(root, "node_modules", "@deepseek-ai", "dsh", "package.json");
         ProfileAi = Path.Combine(home, "profiles", "node_modules", "@deepseek-ai");

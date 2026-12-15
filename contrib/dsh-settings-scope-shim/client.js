@@ -61,7 +61,7 @@ window.__ModuleLoader__.load({
 					const patch = typeof key === "string" ? { [key]: value } : key;
 					try {
 						const res = await ctx.remote.settings.update(ns, patch, e.revision);
-						if (res && res.ok && res.value) {
+						if (res && res.ok && res.value && typeof res.value === "object" && "value" in res.value) {
 							e.value = res.value.value;
 							e.revision = res.value.revision;
 						} else {
@@ -82,7 +82,7 @@ window.__ModuleLoader__.load({
 			// 宿主设置文档变更 → 已绑定命名空间重读
 			try {
 				ctx.remote.$on("settings/document-updated", (ns) => {
-					const key = String(ns);
+					const key = typeof ns === "string" ? ns : String((ns && ns.ns) ?? ns);
 					if (stores.has(key)) refresh(ctx, key);
 				});
 			} catch { }

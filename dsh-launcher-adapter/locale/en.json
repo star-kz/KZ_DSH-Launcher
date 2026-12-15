@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSH Launcher Adapter",
+    "description": "Streams authoritative session state signals (working/done/error) to the K_launcher orb, replacing log-scan inference."
+  }
+}

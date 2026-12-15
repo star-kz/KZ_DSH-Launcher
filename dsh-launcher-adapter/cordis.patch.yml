@@ -1,0 +1,6 @@
+- insert:
+    - id: dsh-launcher-adapter
+      name: '@k-launcher/dsh-launcher-adapter'
+      config:
+        heartbeatMs: 30000
+        pruneMs: 600000

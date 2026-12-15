@@ -12,7 +12,7 @@
 //   dshRoot 默认为脚本所在目录(随启动器部署到 DSH 根目录后直接运行即可)。
 // 幂等: 特征串被替换后不再存在, 重复运行无副作用; 更新 DSH 后重新运行一次即可。
 
-import { readdirSync, readFileSync, writeFileSync, copyFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync, copyFileSync, statSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -21,7 +21,10 @@ const root = process.argv[2]
   || fileURLToPath(new URL('.', import.meta.url));
 const scopeDir = join(root, 'node_modules', '@deepseek-ai');
 
-// 版本戳快路径: dsh 版本未变时跳过全目录扫描(启动链热路径, 全扫要逐个读数百个 js 文件)
+// 版本戳快路径: 跳过全目录扫描(启动链热路径, 全扫要逐个读数百个 js 文件)。
+// 戳内容 = "<dsh版本>|r<规则修订号>": dsh 升级会失配重扫; 本脚本规则更新(修订号递增)
+// 同样失配重扫——否则「规则已更新但 dsh 版本没变」的安装(如修复包)会走快路径永远打不上新规则。
+const RULES_REV = 2;   // r2: 收紧 suspect 探针消除误报; walk 跟随符号链接(pnpm 布局)
 const stampPath = join(root, '.dsh-compat-stamp');
 let dshVersion = null;
 try {
@@ -32,8 +35,8 @@ try {
 if (dshVersion) {
   let stamp = null;
   try { stamp = readFileSync(stampPath, 'utf8').trim(); } catch { }
-  if (stamp === dshVersion) {
-    console.log('[dsh-compat-patch] 版本戳匹配 (' + dshVersion + '), 跳过扫描');
+  if (stamp === dshVersion + '|r' + RULES_REV) {
+    console.log('[dsh-compat-patch] 版本戳匹配 (' + dshVersion + ' 规则r' + RULES_REV + '), 跳过扫描');
     process.exit(0);
   }
 }
@@ -69,13 +72,23 @@ const RULES = [
   },
 ];
 
-function* walk(dir) {
+// pnpm 布局下包目录是指向 .pnpm 存储的符号链接, Dirent.isDirectory() 为 false——
+// 必须跟随符号链接, 否则整个包都不会被扫描; 用真实路径集合防链接环。
+function* walk(dir, seen = new Set()) {
   let entries;
   try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
   for (const e of entries) {
     const full = join(dir, e.name);
-    if (e.isDirectory()) {
-      yield* walk(full);
+    let isDir = e.isDirectory();
+    if (!isDir && e.isSymbolicLink()) {
+      try { isDir = statSync(full).isDirectory(); } catch { continue; }
+    }
+    if (isDir) {
+      let real;
+      try { real = realpathSync(full); } catch { real = full; }
+      if (seen.has(real)) continue;
+      seen.add(real);
+      yield* walk(full, seen);
     } else if (/\.(js|cjs|mjs)$/.test(e.name)) {
       yield full;
     }
@@ -87,7 +100,9 @@ let alreadyCount = 0;
 const suspectFiles = [];   // 含校验代码但特征串未命中: 新版 DSH 可能改了实现
 const patchedFiles = [];
 const ruleHits = new Map(RULES.map(r => [r.name, 0]));
-const NEEDLES = ['producer-owned source kind', 'is not canonical'];
+// suspect 探针只认 V4 source 准入/迁移的专属措辞。
+// 旧版第二条探针 'is not canonical' 会误中 base64/URI/文件名/版本豁免等无关校验(实证 8 个误报)。
+const NEEDLES = ['producer-owned source', 'plugin source at seq'];
 
 if (!statSync(scopeDir, { throwIfNoEntry: false })?.isDirectory()) {
   console.error('[dsh-compat-patch] 未找到 ' + scopeDir);
@@ -153,7 +168,7 @@ if (suspectFiles.length > 0) {
 if (patchedFiles.length === 0 && suspectFiles.length === 0)
   console.log('[dsh-compat-patch] 无待修补目标(全部已打补丁或新版无此校验)。');
 
-// 扫描结束后写入版本戳: 下次同版本启动走快路径。有修补失败(已回滚)时不写, 下次必须重扫。
+// 扫描结束后写入版本戳(含规则修订号): 下次同版本同规则启动走快路径。有修补失败(已回滚)时不写, 下次必须重扫。
 if (dshVersion && process.exitCode !== 1) {
-  try { writeFileSync(stampPath, dshVersion + '\n', 'utf8'); } catch { }
+  try { writeFileSync(stampPath, dshVersion + '|r' + RULES_REV + '\n', 'utf8'); } catch { }
 }

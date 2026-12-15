@@ -492,15 +492,30 @@ public static class DshPluginService
         return p.EntryIds.Any(id => !disabledIds.Contains(id));
     }
 
+    /// <summary>cordis.patch.yml 的进程内互斥：主题切换/插件启停/崩溃自愈三条写路径共用（跨进程靠原子写兜底）。</summary>
+    private static readonly object s_patchFileLock = new();
+
+    /// <summary>原子写 cordis.patch.yml：tmp + Move 替换，杜绝半截文件（web 起不来的 YAML 截断事故）。</summary>
+    private static void WritePatchFileAtomic(string f, List<string> lines)
+    {
+        string tmp = f + "." + Environment.ProcessId + ".tmp";
+        File.WriteAllLines(tmp, lines, new UTF8Encoding(false));
+        File.Move(tmp, f, overwrite: true);
+    }
+
     /// <summary>在 cordis.patch.yml 里写入/移除 “- id + disabled:true” 来实现插件的禁用/开启。</summary>
     public static void SetPluginEnabled(DshPaths paths, PluginInfo p, bool enabled)
     {
+        lock (s_patchFileLock)
+        {
         string f = Path.Combine(paths.ProfileWeb, "cordis.patch.yml");
         var lines = new List<string>();
         if (File.Exists(f))
         {
+            // 读失败（文件被占用/损坏）必须抛给调用方——按"空文件"继续写回会把其它插件的
+            // 禁用条目、ui-theme 条目、dsh 的 insert 补丁全部抹掉（崩溃自愈路径最容易撞上占用）。
             try { lines.AddRange(File.ReadAllLines(f, Encoding.UTF8)); }
-            catch { }
+            catch (Exception ex) { throw new IOException("读取 cordis.patch.yml 失败（未做任何修改）: " + ex.Message, ex); }
         }
         if (lines.Count == 0) lines.Add("# dsh profile patch layer (managed by DSH-Launcher)");
 
@@ -540,7 +555,8 @@ public static class DshPluginService
         while (lines.Count > 0 && string.IsNullOrWhiteSpace(lines[^1]))
             lines.RemoveAt(lines.Count - 1);
 
-        File.WriteAllLines(f, lines, new UTF8Encoding(false));
+        WritePatchFileAtomic(f, lines);
+        }
     }
 
     /// <summary>
@@ -553,6 +569,8 @@ public static class DshPluginService
     {
         string pref = daytime ? "light" : "dark";
         string f = Path.Combine(paths.ProfileWeb, "cordis.patch.yml");
+        lock (s_patchFileLock)
+        {
         List<string> lines;
         try
         {
@@ -603,8 +621,9 @@ public static class DshPluginService
             }
         }
 
-        try { File.WriteAllLines(f, lines, new UTF8Encoding(false)); return true; }
+        try { WritePatchFileAtomic(f, lines); return true; }
         catch { return false; }
+        }
     }
 
     /// <summary>从 dsh web 启动失败输出中解析导致插件树加载失败的插件包名。</summary>
@@ -945,12 +964,20 @@ public static class DshPluginService
         try
         {
             string json = await http.GetStringAsync(
-                "https://api.github.com/repos/" + owner + "/" + repo + "/tags?per_page=3").ConfigureAwait(false);
+                "https://api.github.com/repos/" + owner + "/" + repo + "/tags?per_page=5").ConfigureAwait(false);
             using var d = JsonDocument.Parse(json);
             if (d.RootElement.ValueKind == JsonValueKind.Array && d.RootElement.GetArrayLength() > 0)
             {
-                string? v = NormalizeVersion(d.RootElement[0].GetProperty("name").GetString());
-                if (!string.IsNullOrEmpty(v)) return v;
+                // tags 按提交日期倒序而非版本序——多分支维护的仓库（旧线 backport tag 新打）
+                // 会让 [0] 是旧版本号。取前 5 个按 semver 选最大。
+                string? best = null;
+                foreach (JsonElement el in d.RootElement.EnumerateArray())
+                {
+                    string? v = NormalizeVersion(el.GetProperty("name").GetString());
+                    if (string.IsNullOrEmpty(v)) continue;
+                    if (best is null || CompareSemver(v, best) > 0) best = v;
+                }
+                if (best is not null) return best;
             }
         }
         catch

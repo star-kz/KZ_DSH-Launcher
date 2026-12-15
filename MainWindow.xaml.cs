@@ -101,6 +101,7 @@ public partial class MainWindow : Window
     private int _bootRepairTries;
     /// <summary>插件自动扫描定时器：窗口显示、置顶且处于"DSH插件"模式时每 1 分钟自动扫描一次。</summary>
     private readonly DispatcherTimer _pluginAutoScanTimer;
+    private readonly DispatcherTimer _orbGuardTimer;   // 悬浮球存活守卫（构造函数里启动）
 
     /// <summary>防止自动扫描重入（扫描耗时可能超过 1 分钟）。</summary>
     private bool _autoScanRunning;
@@ -115,7 +116,7 @@ public partial class MainWindow : Window
         VersionList.SelectionChanged += (_, _) =>
         {
             UpdateButtonsForSelection();
-            // Ctrl/Shift 多选：跳过介绍文档加载，只显示占位提示（底部操作按钮仍按 SelectedItem 单条处理）
+            // Ctrl/Shift 多选：跳过介绍文档加载，只显示占位提示；管理按钮读取完整 SelectedItems 快照
             if (VersionList.SelectedItems.Count > 1)
             {
                 string hint = "已选 " + VersionList.SelectedItems.Count + " 项（多选时不加载介绍）";
@@ -143,6 +144,21 @@ public partial class MainWindow : Window
         _logFlushTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _logFlushTimer.Tick += (_, _) => FlushLogBuffer();
         _logFlushTimer.Start();
+
+        // 悬浮球存活守卫（10s）：按模式"该显示"但球不可见（异常隐藏/动画事故）→ 自愈重开
+        _orbGuardTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+        _orbGuardTimer.Tick += (_, _) =>
+        {
+            try
+            {
+                int mode = _settings.EffectiveOrbMode;
+                bool shouldShow = mode != 2 && (mode == 1 || !IsVisible);
+                if (shouldShow && _paths is not null && (_orb is null || !_orb.IsVisible))
+                    ShowOrb();
+            }
+            catch { }
+        };
+        _orbGuardTimer.Start();
         Closed += (_, _) =>
     {
         // P1-3：彻底退出时先取消在途安装/更新任务（Run*Async 取消时会 Kill 子进程树）
@@ -155,7 +171,7 @@ public partial class MainWindow : Window
 
     }
     /// <summary>
-    /// 定时器回调：窗口显示、置顶且处于"DSH插件"模式时，每 1 分钟自动扫描一次插件。
+    /// 定时器回调：窗口显示、置顶且处于"DSH插件"模式时自动扫描一次插件（间隔见 _pluginAutoScanTimer 初始化，当前 5 分钟）。
     /// </summary>
     private async void PluginAutoScan_Tick(object? sender, EventArgs e)
     {
@@ -221,10 +237,13 @@ public partial class MainWindow : Window
             Append("日志文件: " + _logFile + "\n");
 
             RefreshInstalledVersion();
+            _ = CheckLauncherUpdateAsync();
             _ = Task.Run(LoadVersionsAsync);
             // 设置持久化：恢复上次使用的侧栏模式（0=DSH版本 为默认，无需再切）
             if (_settings.LastMode is >= 0 and <= 4 && _settings.LastMode != (int)CurrentModeCollection.DSH版本)
                 SetMode((CurrentModeCollection)_settings.LastMode);
+            // 并存模式：启动即出悬浮球（互斥模式下球在主窗关闭时才出现，此处不启动）
+            if (_settings.EffectiveOrbMode == 1) ApplyOrbMode();
         }
         catch (Exception ex)
         {
@@ -327,7 +346,7 @@ public partial class MainWindow : Window
     /// ================= 控制台 + 日志 =================
     /// </summary>
     /// <param name="text"></param>
-    private void Append(string text)
+    internal void Append(string text)
     {
         // 防刷屏：dsh 0.1.7+ 对不兼容插件在每次 profile 重载时都重复打印同一条长警告，
         // 完全相同的内容连续重复时折叠为计数提示，不再逐条刷屏。
@@ -426,8 +445,9 @@ public partial class MainWindow : Window
         {
             if (File.Exists(_logFile) && new FileInfo(_logFile).Length > 5 * 1024 * 1024)
             {
-                string old = File.ReadAllText(_logFile);
-                File.WriteAllText(_logFile, old[(old.Length / 2)..], new UTF8Encoding(false));
+                // 轮转用改名+新建（原子），而不是整读 5MB 再截断写回（中途崩溃日志全毁）
+                string rotated = _logFile + ".1";
+                try { File.Move(_logFile, rotated, true); } catch { }
             }
             File.AppendAllText(_logFile, pending, new UTF8Encoding(false));
         }
@@ -550,9 +570,21 @@ public partial class MainWindow : Window
             "package.json",
             "package-lock.json",
             "dsh.cmd",
+            "update-dsh.cmd",
             "启动DSH-WebUI.bat",
+            "启动DSH.bat",
             "update-dsh.ps1",
             "start-dsh-webui.ps1",
+            "dsh-compat-patch.mjs",
+            "migrate-sessions.mjs",
+            "session-states.mjs",
+            "DSH-Launcher.exe",
+            "DSH-Launcher.dll",
+            "DSH-Launcher.runtimeconfig.json",
+            "texture\\Background_1.png",
+            "contrib\\dsh-settings-scope-shim\\package.json",
+            "contrib\\dsh-settings-scope-shim\\client.js",
+            "contrib\\dsh-settings-scope-shim\\cordis.patch.yml",
             "node_modules\\.bin\\dsh.cmd",
             "node_modules\\@deepseek-ai\\dsh\\package.json",
             "node_modules\\@deepseek-ai\\dsh\\lib\\bin.js"
@@ -592,7 +624,191 @@ public partial class MainWindow : Window
         if (ev is not null && cv is not null && ev != cv)
             problems.Add("[版本不一致] E盘=" + ev + " / profile=" + cv);
 
+        // ---- 内嵌插件（@k-launcher/*）：安装器可用 options.installPlugins=false 明确退出自动修复 ----
+        // 策略缺失、非布尔或 manifest 不可读均保持旧行为；用户主动推荐安装不走此门禁。
+        bool autoInstallEmbedded = true;
+        try
+        {
+            string manifestPath = Path.Combine(_paths.Root, "dsh-install-manifest.json");
+            if (File.Exists(manifestPath))
+            {
+                using var manifest = JsonDocument.Parse(File.ReadAllText(manifestPath));
+                bool? installPlugins = null;
+                if (manifest.RootElement.TryGetProperty("options", out var options) &&
+                    options.ValueKind == JsonValueKind.Object &&
+                    options.TryGetProperty("installPlugins", out var setting) &&
+                    (setting.ValueKind == JsonValueKind.True || setting.ValueKind == JsonValueKind.False))
+                    installPlugins = setting.GetBoolean();
+                autoInstallEmbedded = BatchOperationPlanner.ShouldAutoInstallEmbeddedPlugins(installPlugins);
+            }
+        }
+        catch (Exception ex)
+        {
+            problems.Add("[安装策略] dsh-install-manifest.json 读取失败，按旧行为检查内嵌插件: " + ex.Message);
+        }
+
+        if (autoInstallEmbedded)
+        {
+            var disabledIds = DshPluginService.ReadDisabledIds(_paths);
+            foreach (var name in EmbeddedPlugins)
+            {
+                string rel = name.Replace('/', '\\');
+                string dstDir = Path.Combine(_paths.ProfileWeb, "node_modules", rel);
+                string srcDir = Path.Combine(_paths.Root, "bundled", "plugins", "node_modules", rel);
+
+                bool notInstalled = !File.Exists(Path.Combine(dstDir, "package.json"));
+                bool notRegistered = !ProfileHasBundle(name);
+                var entryIds = DshPluginService.GetPluginEntryIds(_paths, name);
+                bool allDisabled = entryIds.Count > 0 && entryIds.All(id => disabledIds.Contains(id));
+                if (!notInstalled && !notRegistered && !allDisabled) continue;
+
+                var why = new List<string>();
+                if (notInstalled) why.Add("缺失");
+                if (notRegistered) why.Add("未登记");
+                if (allDisabled) why.Add("被禁用");
+                try
+                {
+                    if (notInstalled)
+                    {
+                        if (!Directory.Exists(srcDir))
+                        {
+                            problems.Add("[内嵌插件] " + name + " 缺失且随包副本不存在，无法补回（请重新运行最新安装包）");
+                            continue;
+                        }
+                        CopyDirectoryFresh(srcDir, dstDir);
+                    }
+                    if (notRegistered)
+                    {
+                        // 登记为 link: 指向随包副本——裸版本号会让 pnpm 全树解析 404（本地包不在 registry）
+                        EnsureDependencyRegistered(name, "link:" + Path.GetFullPath(srcDir).Replace('\\', '/'));
+                        EnsureBundleRegistered(name);
+                    }
+                    var idsNow = DshPluginService.GetPluginEntryIds(_paths, name);
+                    if (idsNow.Count > 0)
+                        DshPluginService.SetPluginEnabled(_paths, new PluginInfo { Name = name, EntryIds = idsNow }, true);
+                    problems.Add("[内嵌插件] " + name + "（" + string.Join("；", why) + "）已自动装回/纠正");
+                }
+                catch (Exception ex)
+                {
+                    problems.Add("[内嵌插件] " + name + " 自动补回失败（" + string.Join("；", why) + "）: " + ex.Message);
+                }
+            }
+        }
+
+        // ---- @k-launcher/* 裸版本号排毒（存量安装自救）----
+        string? detoxNote = DetoxKLauncherSpecs();
+        if (detoxNote is not null) problems.Add(detoxNote);
+
         return problems;
+    }
+
+    /// <summary>
+    /// 旧版安装器曾把 @k-launcher/* 本地插件以裸版本号写进 profile dependencies；之后任何 pnpm add
+    /// 都会全树解析、去 registry 找这些不存在的包 → ERR_PNPM_FETCH_404 拖死一切联网安装。
+    /// 本方法把这类条目改写为 link: 绝对路径（指向安装目录的 bundled 副本）并返回说明；
+    /// 这是登记元数据修正，不是插件内容补装。启动完整性检测与推荐安装窗的联网安装前都会调用。
+    /// </summary>
+    internal string? DetoxKLauncherSpecs()
+    {
+        s_profileIo.Wait();
+        try
+        {
+            if (_paths is null) return null;
+            string pkgFile = Path.Combine(_paths.ProfileWeb, "package.json");
+            if (!File.Exists(pkgFile)) return null;
+            var doc = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(pkgFile))!;
+            if (doc["dependencies"] is not System.Text.Json.Nodes.JsonObject deps) return null;
+            var poisoned = new List<string>();
+            foreach (var kv in deps.ToList())
+            {
+                if (!kv.Key.StartsWith("@k-launcher/", StringComparison.OrdinalIgnoreCase)) continue;
+                string spec = kv.Value?.GetValue<string>() ?? "";
+                if (spec.StartsWith("link:", StringComparison.OrdinalIgnoreCase) ||
+                    spec.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) continue;
+                string bundledCopy = Path.Combine(_paths.Root, "bundled", "plugins", "node_modules", kv.Key.Replace('/', '\\'));
+                if (!Directory.Exists(bundledCopy)) continue;   // 没本地副本可指，留给用户自行处理
+                deps[kv.Key] = "link:" + Path.GetFullPath(bundledCopy).Replace('\\', '/');
+                poisoned.Add(kv.Key);
+            }
+            if (poisoned.Count == 0) return null;
+            File.WriteAllText(pkgFile, doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n", new UTF8Encoding(false));
+            return "[插件登记修正] " + string.Join("、", poisoned) + " 的依赖规格已从裸版本号改为 link: 本地路径（裸版本号会让 pnpm 全树解析 404，拖死联网安装）";
+        }
+        catch (Exception ex)
+        {
+            return "[插件登记修正] 执行失败: " + ex.Message;
+        }
+        finally { s_profileIo.Release(); }
+    }
+
+    /// <summary>内嵌进启动器的插件（直接装、不询问、缺失补回、不比版本）。</summary>
+    private static readonly string[] EmbeddedPlugins =
+    {
+        "@k-launcher/dsh-launcher-adapter",
+        "@k-launcher/dsh-auto-continue",
+        "@k-launcher/dsh-subagent-model-switcher",
+    };
+
+    /// <summary>profile package.json 的 dsh.profile.bundles 是否已登记该插件。</summary>
+    private bool ProfileHasBundle(string name)
+    {
+        try
+        {
+            string file = Path.Combine(_paths!.ProfileWeb, "package.json");
+            if (!File.Exists(file)) return false;
+            var doc = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!;
+            var bundles = doc["dsh"]?["profile"]?["bundles"] as System.Text.Json.Nodes.JsonArray;
+            if (bundles is null) return false;
+            foreach (var b in bundles)
+                if (b?.GetValue<string>() == name) return true;
+        }
+        catch { }
+        return false;
+    }
+
+    /// <summary>把插件名+依赖规格补进 profile package.json 的 dependencies（若缺席），与 install-extras.ps1 的登记语义一致。推荐插件安装窗也会调用。copy 类插件必须传 link: 绝对路径（禁止裸版本号，否则 pnpm 全树解析 404）；registry 插件传版本号即可。</summary>
+    internal void EnsureDependencyRegistered(string name, string version)
+    {
+        s_profileIo.Wait();
+        try
+        {
+            string file = Path.Combine(_paths!.ProfileWeb, "package.json");
+            if (!File.Exists(file)) return;
+            var doc = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!;
+            var deps = doc["dependencies"] as System.Text.Json.Nodes.JsonObject;
+            if (deps is null)
+            {
+                deps = new System.Text.Json.Nodes.JsonObject();
+                doc["dependencies"] = deps;
+            }
+            if (deps[name] is not null) return;   // 已有登记（哪怕是 link: 开发链）不动
+            deps[name] = version;
+            File.WriteAllText(file, doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n", new UTF8Encoding(false));
+        }
+        catch { }
+        finally { s_profileIo.Release(); }
+    }
+
+    /// <summary>覆盖式目录拷贝：目标是符号链接时只摘除链接（绝不误删链接指向的源目录），真实目录则先清空再拷入；目标是普通文件（损坏安装的残留）时先删文件。</summary>
+    private static void CopyDirectoryFresh(string src, string dst)
+    {
+        if (File.Exists(dst))
+        {
+            File.Delete(dst);                     // 损坏安装可能留下同名文件，Directory.Delete 会抛 IOException
+        }
+        else if (Directory.Exists(dst))
+        {
+            var di = new DirectoryInfo(dst);
+            if (di.LinkTarget is not null || di.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                Directory.Delete(dst);            // 只删链接本身
+            else
+                Directory.Delete(dst, true);
+        }
+        Directory.CreateDirectory(dst);
+        foreach (string f in Directory.GetFiles(src))
+            File.Copy(f, Path.Combine(dst, Path.GetFileName(f)), overwrite: true);
+        foreach (string d in Directory.GetDirectories(src))
+            CopyDirectoryFresh(d, Path.Combine(dst, Path.GetFileName(d)));
     }
 
     /// <summary>
@@ -614,7 +830,7 @@ public partial class MainWindow : Window
         await StopWebProcessAsync();
     }
 
-    private async Task StopWebProcessAsync()
+    internal async Task StopWebProcessAsync()
     {
         if (_webProcess is { } p && !p.HasExited)
         {
@@ -736,8 +952,10 @@ public partial class MainWindow : Window
         Append("!! [版本门禁] 插件 " + pkgVer + " 未适配 dsh " + rt + "，本次启动被跳过（未卸载）。web 就绪后将自动授予版本豁免并重启生效。\n");
     }
 
-    /// <summary>web 就绪后统一处理被门禁跳过的插件：逐个授予精确版本豁免，全部授完后重启一次使其加载。</summary>
-    private async Task ProcessGateSkipsAsync()
+    /// <summary>web 就绪后（或门禁拦死启动时）统一处理被门禁跳过的插件：逐个授予精确版本豁免，全部授完后重启一次使其加载。
+    /// restartIfStopped=false（就绪路径）：用户在豁免期间手动停了 web 则不拉起，豁免下次启动生效；
+    /// restartIfStopped=true（拦死兜底路径）：web 本来就没能起来，授完豁免必须重启。</summary>
+    private async Task ProcessGateSkipsAsync(bool restartIfStopped = false)
     {
         if (_paths is null) return;
         List<(string PkgVer, string Rt)> skips;
@@ -766,6 +984,13 @@ public partial class MainWindow : Window
         }
         if (granted == 0) return;
 
+        // 就绪路径：用户在豁免期间手动停了 web → 不自动拉起，豁免下次启动生效。
+        // （拦死兜底路径 restartIfStopped=true 不受此限：web 本来就没能起来，授完豁免必须重启。）
+        if (!restartIfStopped && !_webRunning)
+        {
+            Append("[版本门禁] web 已被停止，已授出的豁免将在下次启动时生效（不再自动拉起）。\n");
+            return;
+        }
         Append("已授予 " + granted + " 个插件的版本豁免，正在重启 web 使其加载...\n");
         Append("   （豁免只绕过版本门禁；若插件代码真不兼容新宿主，启动失败自动禁用机制会兜底。）\n");
         TrayBalloon("版本门禁已自动处理", granted + " 个被跳过的插件已授予豁免，web 正在重启加载它们。", Forms.ToolTipIcon.Info);
@@ -781,7 +1006,10 @@ public partial class MainWindow : Window
         // 先收集，web 就绪后统一授予豁免并重启一次生效（见 ProcessGateSkipsAsync）。
         if (line.Contains("skipping profile bundle", StringComparison.Ordinal))
         {
-            var gm = System.Text.RegularExpressions.Regex.Match(line, @"Plugin\s+(?<pkgver>\S+?)\s+is incompatible with dsh\s+(?<rt>\S+)");
+            // rt 必须限定版本字符集：dsh 原话是 "...incompatible with dsh 0.2.1-rc.4: requirements {...}"，
+            // \S+ 会把行内冒号一起吞进来（"0.2.1-rc.4:"），按它授出的豁免永远不等于真实运行时版本，
+            // 自动豁免会变成"每次启动都白忙一场"——这是门禁自愈完全失效的根因之一。
+            var gm = System.Text.RegularExpressions.Regex.Match(line, @"Plugin\s+(?<pkgver>\S+?)\s+is incompatible with dsh\s+(?<rt>[0-9A-Za-z.+-]+)");
             if (gm.Success) NoteGateSkip(gm.Groups["pkgver"].Value, gm.Groups["rt"].Value);
         }
 
@@ -806,6 +1034,12 @@ public partial class MainWindow : Window
             TrayBalloon("插件未激活", plugin + " 缺少服务 " + service + "，与当前 DSH 不兼容", Forms.ToolTipIcon.Warning);
         }
     }
+
+    /// <summary>
+    /// profile 文件（package.json / cordis.patch.yml / pnpm-workspace.yaml）变更的进程内互斥：
+    /// 兼容层后台安装（pnpm 会重写 package.json）与 UI 线程的 Ensure*/Detox 读-改-写无互斥会互相冲掉。
+    /// </summary>
+    private static readonly SemaphoreSlim s_profileIo = new(1, 1);
 
     /// <summary>自动安装随附的 settingsScope 兼容层（幂等，每次启动器会话最多尝试一次）。</summary>
     private void TryAutoInstallSettingsScopeShim(string pluginName)
@@ -834,11 +1068,20 @@ public partial class MainWindow : Window
         catch { }
         _ = Task.Run(async () =>
         {
+            // pnpm add 会重写 profile 的 package.json/node_modules——与 UI 线程的 Ensure* 写互斥。
+            // 注意：EnsureBundleRegistered 自身也取同一信号量（不可重入），必须在释放后调用。
+            int code;
+            await s_profileIo.WaitAsync().ConfigureAwait(false);
             try
             {
                 Append("==== 安装 settingsScope 兼容层（dsh-settings-scope-shim） ====\n");
                 string args = "\"" + _paths.DshBin + "\" plugin --profile web add \"" + shimDir + "\"";
-                int code = await RunStreamingAsync(_paths.Node, args, _paths.ProfileWeb, CancellationToken.None);
+                code = await RunStreamingAsync(_paths.Node, args, _paths.ProfileWeb, CancellationToken.None);
+            }
+            catch (Exception ex) { Append("!! [插件兼容] 兼容层安装异常: " + ex.Message + "\n"); return; }
+            finally { s_profileIo.Release(); }
+            try
+            {
                 if (code == 0)
                 {
                     // reconcile 只对"新装"依赖补登 bundles，link 重装不进 —— 手动补登记
@@ -853,8 +1096,9 @@ public partial class MainWindow : Window
     }
 
     /// <summary>把插件名补进 profile package.json 的 dsh.profile.bundles 加载列表（若缺席）。</summary>
-    private void EnsureBundleRegistered(string name)
+    internal void EnsureBundleRegistered(string name)
     {
+        s_profileIo.Wait();
         try
         {
             string file = Path.Combine(_paths!.ProfileWeb, "package.json");
@@ -868,21 +1112,20 @@ public partial class MainWindow : Window
             Append("[插件兼容] 已把 " + name + " 登记进 profile bundles。\n");
         }
         catch (Exception ex) { Append("!! [插件兼容] bundles 登记失败: " + ex.Message + "\n"); }
+        finally { s_profileIo.Release(); }
     }
 
-    /// <summary>F16：输出里出现就绪特征（监听地址/http/ready）时把状态灯置为运行中；顺手解析出完整 web URL（含 token）。</summary>
+    /// <summary>F16：就绪只认 dsh web 自己的播报行（形如 "dsh web: http://127.0.0.1:3080/?token=..."，历史日志实证），置 Running 并解析完整 URL（含 token）。</summary>
     private void MarkWebReady(string line)
     {
-        if (line.Contains("http", StringComparison.OrdinalIgnoreCase))
-        {
-            var um = System.Text.RegularExpressions.Regex.Match(line, @"https?://[^\s""'<>\]]+");
-            if (um.Success && (um.Value.Contains("127.0.0.1") || um.Value.Contains("localhost")))
-                _webUrl = um.Value.TrimEnd('.', ',', ';', ':', ')', '。');
-        }
-        if (_webStatus != WebStatus.Starting) return;
-        if (line.Contains("127.0.0.1") || line.Contains("http", StringComparison.OrdinalIgnoreCase) ||
-            line.Contains("listen", StringComparison.OrdinalIgnoreCase) || line.Contains("ready", StringComparison.OrdinalIgnoreCase))
-            SetWebStatus(WebStatus.Running);
+        // 收窄就绪特征：插件日志里任何含 "http"/"ready" 的行（如下载失败警告）都不该触发 Running——
+        // 否则浏览器会打在尚未监听的 3080 上、门禁豁免重启链抢跑。dsh web 播报行的 "dsh web:" 前缀
+        // 是服务开始监听后的判别签名。
+        if (!line.Contains("dsh web:", StringComparison.OrdinalIgnoreCase)) return;
+        var um = System.Text.RegularExpressions.Regex.Match(line, @"https?://(?:127\.0\.0\.1|localhost):\d+[^\s""'<>\]]*");
+        if (!um.Success) return;
+        _webUrl = um.Value.TrimEnd('.', ',', ';', ':', ')', '。');
+        if (_webStatus == WebStatus.Starting) SetWebStatus(WebStatus.Running);
     }
 
     /// <summary>在默认浏览器打开 Web UI（用解析出的完整 URL，兜底 127.0.0.1:3080）。</summary>
@@ -893,6 +1136,8 @@ public partial class MainWindow : Window
         {
             Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
             Append("[已打开浏览器] " + url + "\n");
+            // 「从启动器/悬浮球打开 web」→ 悬浮球进入「准备好」
+            try { _monitor?.NoteWebOpened(); } catch { }
         }
         catch (Exception ex) { Append("!! [错误] 打开浏览器失败: " + ex.Message + "\n"); }
     }
@@ -903,6 +1148,37 @@ public partial class MainWindow : Window
         if (_webAutoOpened || !_settings.AutoOpenBrowser) return;
         _webAutoOpened = true;
         OpenWebUi();
+    }
+
+    /// <summary>
+    /// 双击悬浮球：DSH 已在运行 → 直接打开 web 端；
+    /// 未启动 → 走「启动」按钮同款流程（完整性校验+绑定插件修复+兼容补丁+拉起 web，就绪后按设置自动开浏览器）。
+    /// 启动途中重复双击直接忽略（_busy/Starting 守卫）。
+    /// </summary>
+    private async void OrbDoubleClick()
+    {
+        if (_webRunning || _webStatus == WebStatus.Running)
+        {
+            OpenWebUi();
+            return;
+        }
+        if (_busy || _webStatus == WebStatus.Starting) return;
+        Append("[悬浮球] 双击启动 DSH ...\n");
+        _bootRepairTries = 0;   // 与 StartButton_Click 一致：每轮主动启动重置修复计数
+        try { await StartWebAsync(); }
+        catch (Exception ex) { Append("!! [错误] 悬浮球启动失败: " + ex.Message + "\n"); }
+    }
+
+    /// <summary>托盘菜单「打开 WebUI」入口：与双击悬浮球同一逻辑（未启动走启动流程，已启动开页面）。</summary>
+    internal void OpenWebOrStart() => OrbDoubleClick();
+
+    /// <summary>推荐安装窗用：当前 DSH 路径集合与联网安装入口（安装前先做 @k-launcher 登记排毒）。</summary>
+    internal DshPaths? Paths => _paths;
+    internal Task<int> InstallPluginFromPickerAsync(string spec)
+    {
+        string? detox = DetoxKLauncherSpecs();
+        if (detox is not null) Append(detox + "\n");
+        return InstallPluginAsync(spec);
     }
 
     // ================= F15 托盘气泡 / F11 进度+取消 / F10 删除撤销 =================
@@ -976,6 +1252,20 @@ public partial class MainWindow : Window
         _opCts = null;
     }
 
+    /// <summary>推荐安装窗用的 Op 入口：与主窗口下载同一套（进度条 + 取消按钮 + 禁用其他按钮）。
+    /// 主窗口在途操作时返回 null——不能开第二个共享任务（两个 pnpm 并发改 profile 会双败）。</summary>
+    internal CancellationToken? BeginSharedOp(string name)
+    {
+        if (_busy) return null;
+        SetBusy(true);
+        return BeginOp(name);
+    }
+    internal void EndSharedOp(bool cancelled)
+    {
+        EndOp(cancelled);
+        SetBusy(false);
+    }
+
     // ---- F4 插件体检入口（程序化按钮，挂底部按钮栏，仅插件模式显示） ----
     private System.Windows.Controls.Button? _healthBtn;
 
@@ -1018,15 +1308,17 @@ public partial class MainWindow : Window
         host.Children.Add(_healthBtn);
     }
 
-    // ---- F10 删除撤销（程序化 chip，挂在终端标题行状态灯左边，60 秒内有效） ----
+    // ---- F10 删除撤销（一批共用一个 chip，60 秒内逐项串行恢复） ----
     private Border? _undoChip;
     private DispatcherTimer? _undoTimer;
-    private string _undoName = "", _undoSpec = "";
+    private List<BatchUndoEntry> _undoEntries = new();
 
-    private void ShowUndoChip(string name, string reinstallSpec)
+    private void ShowUndoChip(IEnumerable<BatchUndoEntry> entries)
     {
+        var batch = entries.Where(entry => !string.IsNullOrEmpty(entry.Spec)).ToList();
+        if (batch.Count == 0) return;
         System.Windows.Controls.Panel host = StatusActionPanel;
-        _undoName = name; _undoSpec = reinstallSpec;
+        _undoEntries = batch;
         if (_undoChip is null)
         {
             var label = new TextBlock
@@ -1034,7 +1326,7 @@ public partial class MainWindow : Window
                 VerticalAlignment = VerticalAlignment.Center, FontSize = 11, Margin = new Thickness(8, 0, 4, 0),
                 Foreground = TryFindResource("ListFgBrush") as Brush ?? Brushes.White
             };
-            var undoBtn = new System.Windows.Controls.Button { Content = "撤销", FontSize = 10, Padding = new Thickness(8, 1, 8, 1), Margin = new Thickness(2, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center, ToolTip = "重新安装刚删除的插件" };
+            var undoBtn = new System.Windows.Controls.Button { Content = "撤销", FontSize = 10, Padding = new Thickness(8, 1, 8, 1), Margin = new Thickness(2, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center, ToolTip = "串行重新安装本批中规格已验证、可安全恢复的插件" };
             if (TryFindResource("PrimaryButton") is Style undoStyle) undoBtn.Style = undoStyle;
             undoBtn.SetResourceReference(System.Windows.Controls.Control.BackgroundProperty, "AccentBrush");
             undoBtn.Foreground = Brushes.White;
@@ -1057,7 +1349,8 @@ public partial class MainWindow : Window
             };
             host.Children.Add(_undoChip);
         }
-        if (_undoChip.Tag is TextBlock t) t.Text = "已删除 " + name;
+        if (_undoChip.Tag is TextBlock t)
+            t.Text = batch.Count == 1 ? "可撤销 " + batch[0].Name : "可撤销 " + batch.Count + " 个插件";
         _undoChip.Visibility = Visibility.Visible;
         _undoTimer?.Stop();
         _undoTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
@@ -1069,27 +1362,61 @@ public partial class MainWindow : Window
     {
         _undoTimer?.Stop();
         if (_undoChip is not null) _undoChip.Visibility = Visibility.Collapsed;
-        _undoSpec = "";
+        _undoEntries.Clear();
     }
 
-    /// <summary>F10：撤销删除=按删除时记录的精确规格重装（GitHub 插件用原 spec，npm 插件锁回原版本）。</summary>
+    private async Task<int> InstallUndoEntryAsync(BatchUndoEntry entry)
+    {
+        if (entry.Kind == BatchUndoKind.Local && !BatchOperationPlanner.IsSafeLocalSpec(entry.Spec))
+        {
+            Append("!! [错误] 本地恢复规格未通过独立校验，已阻止: " + entry.Name + "\n");
+            return -1;
+        }
+        return await InstallPluginAsync(
+            entry.Spec,
+            preserveGithubSpec: entry.Kind == BatchUndoKind.GitHub,
+            allowVerifiedLocalSpec: entry.Kind == BatchUndoKind.Local);
+    }
+
+    /// <summary>按删除时记录的精确规格串行恢复整批；单项失败不妨碍后续项。</summary>
     private async Task UndoDeleteAsync()
     {
         if (_paths is null || _busy) return;
-        string name = _undoName, spec = _undoSpec;
-        if (string.IsNullOrEmpty(spec)) return;
+        var entries = _undoEntries.ToList();
+        if (entries.Count == 0) return;
         HideUndoChip();
         SetBusy(true);
+        var ct = BeginOp("撤销删除 " + entries.Count + " 个插件");
         try
         {
-            Append("==== 撤销删除：重新安装 " + name + " （" + spec + "） ====\n");
-            int code = await InstallPluginAsync(spec);
-            Append(code == 0 ? "已恢复 " + name + "。\n" : "恢复失败（exit code: " + code + "），可到插件获取页重新安装。\n");
-            TrayBalloon("撤销删除", code == 0 ? name + " 已恢复" : name + " 恢复失败", code == 0 ? Forms.ToolTipIcon.Info : Forms.ToolTipIcon.Warning);
-            await LoadPluginsAsync();
+            Append("==== 撤销删除：串行恢复 " + entries.Count + " 个插件 ====\n");
+            var results = await BatchOperationPlanner.RunSerialAsync(entries, async (entry, token) =>
+            {
+                Append("恢复 " + entry.Name + " （" + entry.Spec + "） ...\n");
+                int code = await InstallUndoEntryAsync(entry);
+                if (code != 0)
+                {
+                    token.ThrowIfCancellationRequested();
+                    throw new InvalidOperationException("exit code: " + code);
+                }
+                Append("已恢复 " + entry.Name + "。\n");
+            }, ct);
+            int failed = results.Count(result => result.Error is not null);
+            foreach (var result in results.Where(result => result.Error is not null))
+                Append("!! [错误] 恢复 " + result.Item.Name + " 失败: " + result.Item.Spec + "，" + result.Error!.Message + "\n");
+            int restored = results.Count - failed;
+            Append("撤销删除结束：恢复 " + restored + "，失败 " + failed + (ct.IsCancellationRequested ? "，已取消剩余项" : "") + "。\n");
+            TrayBalloon("撤销删除", "恢复 " + restored + " 个，失败 " + failed + " 个",
+                failed == 0 && !ct.IsCancellationRequested ? Forms.ToolTipIcon.Info : Forms.ToolTipIcon.Warning);
         }
         catch (Exception ex) { Append("!! [错误] 撤销删除失败: " + ex.Message + "\n"); }
-        finally { SetBusy(false); }
+        finally
+        {
+            try { await LoadPluginsAsync(); }
+            catch (Exception ex) { Append("!! [错误] 撤销后的插件刷新失败: " + ex.Message + "\n"); }
+            EndOp(ct.IsCancellationRequested);
+            SetBusy(false);
+        }
     }
 
     private void Window_Closing(object? sender, CancelEventArgs e)
@@ -1097,59 +1424,43 @@ public partial class MainWindow : Window
         if (_reallyExit) { FlushLogBuffer(); return; }
         e.Cancel = true;
         FlushLogBuffer();
-        if (_settings.OrbEnabled)
+        int orbMode = _settings.EffectiveOrbMode;
+        if (orbMode == 0)
         {
-            // 悬浮球模式：窗口缩小成球再隐藏（动画见 CloseToOrbAsync）
+            // 互斥：窗口缩小成球再隐藏（动画见 CloseToOrbAsync）
             _ = CloseToOrbAsync();
             return;
         }
+        // 并存/关闭：球已在外（并存）或本就没有（关闭），只藏主窗
         Hide();
         Append("[窗口已隐藏到系统托盘；双击托盘图标重新打开，右键托盘图标选“关闭启动器”彻底退出]\n");
+    }
+
+    private TrayMenuWindow CreateTrayMenu()
+    {
+        var menu = new TrayMenuWindow(this);
+        menu.ApplyAppearance(_settings.Appearance, _timeMode == TimeMode.Daytime);
+        return menu;
     }
 
     private void CreateTrayIcon()
     {
         try
         {
-            var menu = new Forms.ContextMenuStrip();
-
-            var show = new Forms.ToolStripMenuItem("显示启动器");
-            show.Click += (_, _) => ShowFromTray();
-            var quit = new Forms.ToolStripMenuItem("关闭启动器");
-            quit.Click += (_, _) => ExitApplication();
-            var stopWeb = new Forms.ToolStripMenuItem("停止DSH Web进程");
-            stopWeb.Click += async (_, _) => await StopWebProcessAsync();
-            // 悬浮球开关：点击切换 OrbEnabled（关窗缩小成球的前提）
-            var orbItem = new Forms.ToolStripMenuItem("启动悬浮球");
-            orbItem.Click += (_, _) =>
-            {
-                _settings.OrbEnabled = !_settings.OrbEnabled;
-                _settings.Save();
-                if (_settings.OrbEnabled)
-                {
-                    if (!IsVisible) ShowOrb();
-                    Append("[悬浮球] 已启动（关闭窗口时窗口会缩小成球）。\n");
-                }
-                else
-                {
-                    HideOrb();
-                    Append("[悬浮球] 已禁用。\n");
-                }
-            };
-            menu.Opening += (_, _) => { orbItem.Text = _settings.OrbEnabled ? "禁用悬浮球" : "启动悬浮球"; };
-            menu.Items.Add(show);
-            menu.Items.Add(orbItem);
-            menu.Items.Add(stopWeb);
-            menu.Items.Add(quit);
-
+            // 右键托盘 → 弹 WPF 自定义菜单（启动器画风 + 弹性动效），替代原生白底菜单
             _trayIcon = new Forms.NotifyIcon
             {
                 Text = "KZ的DSH Launcher",
                 Icon = GetTrayIcon(),
-                ContextMenuStrip = menu,
                 Visible = true
             };
             _trayIcon.DoubleClick += (_, _) => ShowFromTray();
+            _trayIcon.MouseUp += (_, e) =>
+            {
+                if (e.Button == Forms.MouseButtons.Right)
+                    Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Normal,
+                        new System.Action(() => CreateTrayMenu().ShowAtCursor()));
+            };
         }
         catch (Exception ex)
         {
@@ -1161,7 +1472,7 @@ public partial class MainWindow : Window
     /// </summary>
     public void ShowFromTray()
     {
-        HideOrb();   // 主窗打开时悬浮球退场
+        if (_settings.EffectiveOrbMode == 0) HideOrb();   // 互斥：主窗开则球退；并存则球继续留
         Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
@@ -1174,10 +1485,10 @@ public partial class MainWindow : Window
         try
         {
             double ballSize = _settings.OrbSize is >= 40 and <= 160 ? _settings.OrbSize : 64;
-            double win = ballSize + OrbWindow.GlowPad * 2;   // 窗口 = 球 + 光晕边距
+            OrbWindow.SizeForBall(ballSize, out double winW, out double winH);   // 高比宽多顶部头空间
             var wa = SystemParameters.WorkArea;
-            double toLeft = _settings.OrbX >= 0 ? _settings.OrbX : wa.Right - win - 12;
-            double toTop = _settings.OrbY >= 0 ? _settings.OrbY : wa.Bottom - win - 12;
+            double toLeft = _settings.OrbX >= 0 ? _settings.OrbX : wa.Right - winW - 12;
+            double toTop = _settings.OrbY >= 0 ? _settings.OrbY : wa.Bottom - winH - 12;
 
             const int durMs = 320;
             var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -1187,8 +1498,8 @@ public partial class MainWindow : Window
                 double k = t * t * (3 - 2 * t);   // smoothstep 缓动
                 Left = fromLeft + (toLeft - fromLeft) * k;
                 Top = fromTop + (toTop - fromTop) * k;
-                Width = Math.Max(win, fromW + (win - fromW) * k);
-                Height = Math.Max(win, fromH + (win - fromH) * k);
+                Width = Math.Max(winW, fromW + (winW - fromW) * k);
+                Height = Math.Max(winH, fromH + (winH - fromH) * k);
                 Opacity = 1 - 0.75 * k;
                 if (t >= 1) break;
                 await Task.Delay(16);
@@ -1211,33 +1522,45 @@ public partial class MainWindow : Window
     /// <summary>显示悬浮球（并按需启动会话监控——球在才扫描，零后台开销）。</summary>
     private void ShowOrb()
     {
-        if (!_settings.OrbEnabled || _paths is null) return;
+        if (_settings.EffectiveOrbMode == 2 || _paths is null) return;   // 关闭模式不出球
         try
         {
             if (_orb is null)
             {
                 _orb = new OrbWindow(_settings);
-                _orb.OpenLauncherRequested += (_, _) => ShowFromTray();
+                _orb.OpenWebRequested += (_, _) => OrbDoubleClick();    // 双击悬浮球 → 未启动则走启动流程，已启动则打开 web 端
+                _orb.OpenLauncherRequested += (_, _) => ShowFromTray(); // 右键菜单 → 打开启动器
                 _orb.HideRequested += (_, _) =>
                 {
-                    _settings.OrbEnabled = false;
-                    _settings.Save();
-                    HideOrb();
-                    Append("[悬浮球] 已通过右键菜单隐藏（托盘菜单可重新启动）。\n");
+                    SetOrbMode(2);   // 右键隐藏 = 关闭悬浮窗
                 };
+                // 球菜单切换模式
+                _orb.ModeChangeRequested += (_, mode) => SetOrbMode(mode);
             }
-            _orb.Show();
+            _orb.ShowWithFade();   // 渐显
             if (_monitor is null)
             {
                 _monitor = new SessionMonitorService(_paths);
                 _monitor.StateChanged += (_, a) =>
                 {
-                    try { _ = Dispatcher.BeginInvoke(new Action(() => _orb?.SetState(a.Text, OrbStateColor(a.State)))); }
+                    try { _ = Dispatcher.BeginInvoke(new Action(() => _orb?.SetState(a.State))); }
+                    catch { }
+                };
+                // 进行中工作名单 → 悬浮球徽标 + 悬停列表
+                _monitor.ActiveChanged += (_, names) =>
+                {
+                    try { _ = Dispatcher.BeginInvoke(new Action(() => _orb?.SetActiveSessions(names))); }
+                    catch { }
+                };
+                // 状态切换气泡 → 悬浮球对话气泡
+                _monitor.Bubble += (_, cue) =>
+                {
+                    try { _ = Dispatcher.BeginInvoke(new Action(() => _orb?.EnqueueBubble(cue))); }
                     catch { }
                 };
             }
             _monitor.Start();
-            _orb.SetState(SessionMonitorService.TextOf(_monitor.Current), OrbStateColor(_monitor.Current));
+            _orb.SetState(_monitor.Current);
         }
         catch (Exception ex) { Append("!! [警告] 悬浮球显示失败: " + ex.Message + "\n"); }
     }
@@ -1245,18 +1568,31 @@ public partial class MainWindow : Window
     private void HideOrb()
     {
         try { _monitor?.Stop(); } catch { }
-        try { _orb?.Hide(); } catch { }
+        try { if (_orb is not null) _ = _orb.FadeOutHideAsync(); } catch { }   // 渐隐关闭
     }
 
-    private static string OrbStateColor(SessionMonitorService.OrbState s) => s switch
-    {
-        SessionMonitorService.OrbState.Thinking => "#FF8B5CF6",   // 思考=主题紫
-        SessionMonitorService.OrbState.Ready => "#FF34D399",      // 准备好=绿
-        SessionMonitorService.OrbState.Error => "#FFEF4444",      // 错误=红
-        _ => "#FF9AA0B4",                                         // 待机=灰
-    };
+    /// <summary>悬浮窗模式: 0互斥(只存一个) 1并存 2关闭。</summary>
+    /// <summary>当前悬浮窗模式（供托盘菜单读取）。</summary>
+    internal int CurrentOrbMode => _settings.EffectiveOrbMode;
 
-    private void ExitApplication()
+    internal void SetOrbMode(int mode)
+    {
+        _settings.OrbMode = mode;
+        _settings.Save();
+        string[] names = { "仅隐藏启动器时显示（互斥）", "与启动器并存", "关闭悬浮窗" };
+        Append("[悬浮球] 模式: " + names[mode] + "\n");
+        ApplyOrbMode();
+    }
+
+    /// <summary>按当前模式与主窗可见性，刷新悬浮球的显示/隐藏。</summary>
+    private void ApplyOrbMode()
+    {
+        int mode = _settings.EffectiveOrbMode;
+        bool shouldShow = mode != 2 && (mode == 1 || !IsVisible);   // 并存总显示; 互斥仅主窗藏时; 关闭永不
+        if (shouldShow) ShowOrb(); else HideOrb();
+    }
+
+    internal void ExitApplication()
     {
         _reallyExit = true;
         try { _monitor?.Dispose(); } catch { }
@@ -1284,9 +1620,18 @@ public partial class MainWindow : Window
         // P1-1 竞态修复：检查与置位必须原子——原实现隔着 await CheckIntegrityAsync，
         // 双击「启动」会让两次调用都通过检查、拉起两个 web 进程（先起者成永久孤儿）。
         if (_paths is null || _busy) return;
-        _busy = true;
+        SetBusy(true);   // 走 SetBusy 同步禁用列表/按钮，与收尾的 SetBusy(false) 配套
         try
         {
+        var prepare = Path.Combine(_paths.Root, "launcher-prepare.ps1");
+        var root = Path.TrimEndingDirectorySeparator(_paths.Root);
+        int prepareCode = await RunStreamingAsync("powershell.exe",
+            $"-NoProfile -ExecutionPolicy Bypass -File \"{prepare}\" -Root \"{root}\"", root, CancellationToken.None);
+        if (prepareCode != 0)
+        {
+            Append($"启动前适配失败（exit {prepareCode}），详见上方错误。\n");
+            return;
+        }
         Append("==== 文件完整性校验 + 兼容补丁（并行） ====\n");
         // P1-perf：完整性校验与兼容补丁互不依赖，并行执行（原串行白等两轮 node 子进程）
         var integrityTask = CheckIntegrityAsync();
@@ -1326,21 +1671,37 @@ public partial class MainWindow : Window
             // 统一由启动器独占"打开浏览器"职责（自动打开勾选 / 手动「打开 UI」按钮）。
             var psi = NewProcessStartInfo(_paths.Node, "\"" + _paths.DshBin + "\" web --no-open", _paths.Root, Encoding.UTF8);
 
+            psi.Environment["PATH"] = Path.GetDirectoryName(_paths.Node) + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
             var webOutput = new StringBuilder();
+            // webOutput 只用于崩溃后特征分析——必须截尾：长跑数日的 web 日志全驻留内存可达数百 MB。
+            // 崩溃特征（门禁拦截/loader 报错）总在末尾，留尾部 192KB 足够。
+            void Accumulate(string data)
+            {
+                lock (webOutput)
+                {
+                    webOutput.AppendLine(data);
+                    if (webOutput.Length > 256 * 1024)
+                        webOutput.Remove(0, webOutput.Length - 192 * 1024);
+                }
+            }
             var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
             _webProcess = p;
 
-            p.OutputDataReceived += (_, d) => { if (string.IsNullOrEmpty(d.Data)) return; lock (webOutput) webOutput.AppendLine(d.Data); Append(d.Data + "\n"); MarkWebReady(d.Data); InspectBootLine(d.Data); _monitor?.NoteWebOutputLine(d.Data); };
-            p.ErrorDataReceived += (_, d) => { if (string.IsNullOrEmpty(d.Data)) return; lock (webOutput) webOutput.AppendLine(d.Data); Append(d.Data + "\n"); MarkWebReady(d.Data); InspectBootLine(d.Data); _monitor?.NoteWebOutputLine(d.Data); };
+            p.OutputDataReceived += (_, d) => { if (string.IsNullOrEmpty(d.Data)) return; Accumulate(d.Data); Append(d.Data + "\n"); MarkWebReady(d.Data); InspectBootLine(d.Data); _monitor?.NoteWebOutputLine(d.Data); };
+            p.ErrorDataReceived += (_, d) => { if (string.IsNullOrEmpty(d.Data)) return; Accumulate(d.Data); Append(d.Data + "\n"); MarkWebReady(d.Data); InspectBootLine(d.Data); _monitor?.NoteWebOutputLine(d.Data); };
             p.Exited += (_, _) =>
             {
                 int code = 0;
                 try { code = p.ExitCode; } catch { }
+                // Exited 不保证异步输出回调落地——末尾的门禁/崩溃特征行可能还在队列里；
+                // 同步 WaitForExit()（此处为线程池线程）把 DataReceived 队列冲完再分析。
+                try { p.WaitForExit(); } catch { }
                 // P1 竞态修复：退出事件可能晚到（如重启已换上新进程），
                 // 仅当退出的就是当前登记的进程时才清理状态并触发自动修复。
                 if (!ReferenceEquals(_webProcess, p)) return;
                 _webRunning = false;
                 _webProcess = null;
+                try { p.Dispose(); } catch { }   // 释放进程句柄（长跑多次重启会累积）
                 _ = Dispatcher.BeginInvoke(new Action(() =>
                 {
                     StartButton.Content = "启动";
@@ -1352,6 +1713,16 @@ public partial class MainWindow : Window
                     {
                         string text;
                         lock (webOutput) text = webOutput.ToString();
+                        // P0 死锁修复：版本门禁拦死 required bundle 时 web 永不到 Running，
+                        // 而旧逻辑的豁免只在 Running 后授予 → 永不豁免 → 永远启动失败。
+                        // 输出里见到门禁拦截就直接授予豁免（不等 Running），授权后重启生效。
+                        if (text.Contains("skipping profile bundle", StringComparison.Ordinal)
+                            && text.Contains("is incompatible with dsh", StringComparison.Ordinal))
+                        {
+                            Append("==== 检测到版本门禁拦死启动（插件声明不兼容当前 dsh），直接授予豁免并重试 ====\n");
+                            _ = ProcessGateSkipsAsync(restartIfStopped: true);
+                            return;
+                        }
                         string? broken = DshPluginService.ParseBootFailurePackage(text);
                         if (broken != null)
                         {
@@ -1374,20 +1745,11 @@ public partial class MainWindow : Window
                 }));
             };
 
+            SetWebStatus(WebStatus.Starting);
             p.Start();
+            _webRunning = true;
             p.BeginOutputReadLine();
             p.BeginErrorReadLine();
-
-            _webRunning = true;
-            SetWebStatus(WebStatus.Starting);
-            // 10s 兜底：输出迟迟未出现就绪特征，但进程仍活着 → 视为运行中
-            var started = p;
-            _ = Task.Run(async () =>
-            {
-                try { await Task.Delay(10_000); } catch { return; }
-                if (ReferenceEquals(_webProcess, started) && _webStatus == WebStatus.Starting)
-                    SetWebStatus(WebStatus.Running);
-            });
             StartButton.Content = "重启";
             SetBusy(false);
             Append("正在启动 DeepSeek Harness Web UI ...\n");
@@ -1404,7 +1766,7 @@ public partial class MainWindow : Window
         }
         finally
         {
-            _busy = false;
+            SetBusy(false);
         }
     }
 
@@ -1433,10 +1795,22 @@ public partial class MainWindow : Window
         }
         try
         {
+            // 确认弹窗可能花了几十秒——Kill 前复查占用者仍是同一 PID（防 PID 复用杀错进程）
+            int pidNow = await Task.Run(() => FindPortOwnerPid(3080)).ConfigureAwait(false);
+            if (pidNow <= 0) { Append("端口 3080 已自行释放，继续启动。\n"); return true; }
+            if (pidNow != pid)
+            {
+                Append("!! [提示] 端口 3080 的占用进程已变化（PID " + pid + " → " + pidNow + "），为防误杀已中止启动，请重试。\n");
+                return false;
+            }
             using var op = Process.GetProcessById(pid);
             op.Kill(entireProcessTree: true);
-            await Task.Delay(800);
-            Append("已结束占用进程 " + pname + " (PID " + pid + ")，继续启动。\n");
+            // 轮询等端口真正释放（最多 5s），替代固定 800ms——socket 在进程树回收前可能仍在 LISTENING
+            for (int i = 0; i < 20 && await Task.Run(() => FindPortOwnerPid(3080)).ConfigureAwait(false) > 0; i++)
+                await Task.Delay(250);
+            bool free = await Task.Run(() => FindPortOwnerPid(3080)).ConfigureAwait(false) <= 0;
+            Append(free ? "已结束占用进程 " + pname + " (PID " + pid + ")，端口已释放，继续启动。\n"
+                        : "!! [警告] 占用进程已结束但端口 3080 仍未释放，继续尝试启动。\n");
             return true;
         }
         catch (Exception ex)
@@ -1520,12 +1894,6 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (_webRunning)
-        {
-            Append("!! [提示] 正在运行 web ui，请先停止后再更新。\n");
-            return;
-        }
-
         // F1：更新前确认——当前版本 → 目标版本 + 发布日期（若有）+ npm 页面
         string currentVer = _paths.GetInstalledVersion() ?? "未知";
         string dateLine = _versionDates.TryGetValue(target, out string? date) ? "\n目标发布日期: " + date : "";
@@ -1539,6 +1907,16 @@ public partial class MainWindow : Window
             return;
         }
 
+        // 更新会重写 profiles\node_modules：web 运行会让脚本侧 Sync-ProfileAi 逐文件占用报错刷屏。
+        // 原本在跑就先停（等进程树退出释放文件锁），finally 里无论成功/失败/取消都自动恢复；
+        // 原本没开（webWasRunning=false）则不会多拉起一个 web。
+        bool webWasRunning = _webRunning || (_webProcess is { } live && !live.HasExited);
+        if (webWasRunning)
+        {
+            Append("更新需要先停止 dsh web，完成后会自动恢复运行。\n");
+            await StopWebProcessAsync();
+        }
+
         SetBusy(true);
         StartButton.IsEnabled = false;
         var ct = BeginOp("更新 DSH 到 " + target);
@@ -1546,17 +1924,20 @@ public partial class MainWindow : Window
         {
             Append("==== 开始更新 @deepseek-ai/dsh 到 " + target + " ====\n");
             string ps1 = Path.Combine(_paths.Root, "update-dsh.ps1");
-            string psCmd = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; & '" + ps1 + "' -TargetVersion '" + target + "'";
+            string psCmd = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; & '" + ps1.Replace("'", "''") + "' -TargetVersion '" + target + "'";
             int code = await RunStreamingAsync(
                 "powershell.exe",
                 "-NoProfile -ExecutionPolicy Bypass -Command \"" + psCmd + "\"",
                 _paths.Root,
                 ct);
 
-            Append(code == 0
-                ? "更新流程结束（成功）。\n"
-                : "更新流程结束（exit code: " + code + "）。\n");
-            TrayBalloon("DSH 更新", code == 0 ? "已更新到 " + target : "更新失败（exit code: " + code + "）", code == 0 ? Forms.ToolTipIcon.Info : Forms.ToolTipIcon.Warning);
+            // 约定：exit 2 = 用户在脚本内确认环节主动跳过（非错误）
+            Append(code == 0 ? "更新流程结束（成功）。\n"
+                 : code == 2 ? "更新流程结束：已跳过更新，未做更改。\n"
+                 : "更新流程结束（exit code: " + code + "）。\n");
+            TrayBalloon("DSH 更新",
+                code == 0 ? "已更新到 " + target : code == 2 ? "已跳过更新" : "更新失败（exit code: " + code + "）",
+                code == 0 ? Forms.ToolTipIcon.Info : Forms.ToolTipIcon.Warning);
 
             RefreshInstalledVersion();
 
@@ -1579,6 +1960,109 @@ public partial class MainWindow : Window
             EndOp(ct.IsCancellationRequested);
             StartButton.IsEnabled = true;
             SetBusy(false);
+            // 恢复更新前自动停掉的 web：失败/取消同样恢复（会话迁移已在 try 内、web 停止时完成）；
+            // 程序正在退出（_reallyExit）时不拉活，避免退出瞬间残留孤儿 web 进程。
+            if (webWasRunning && !_reallyExit)
+            {
+                try
+                {
+                    Append("正在恢复 dsh web ...\n");
+                    await StartWebAsync();
+                }
+                catch (Exception ex2)
+                {
+                    Append("!! [警告] web 自动恢复失败: " + ex2.Message + "（可手动点「启动」重试）\n");
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 重装当前版本（版本界面的「重装」按钮）：卸载当前 dsh 后重新下载同一版本。
+    /// 与 UpdateButton_Click 同一套纪律：确认框 → 停 web → BeginOp（进度条+取消）→ finally 恢复 web。
+    /// </summary>
+    private async void ReinstallButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_paths is null || _busy) return;
+        string? target = _paths.GetInstalledVersion();
+        if (string.IsNullOrEmpty(target))
+        {
+            Append("!! [错误] 未检测到已安装的 dsh 版本，无法重装。\n");
+            return;
+        }
+        if (!DshPluginService.IsSafeToken(target))
+        {
+            Append("!! [错误] 版本号含非法字符，已阻止执行（命令行注入防护）。\n");
+            return;
+        }
+
+        var confirm = System.Windows.MessageBox.Show(
+            "即将重装 DSH：\n\n当前版本: " + target + "\n\n会先卸载当前版本、再重新下载同一版本（配置文件和会话不受影响）。\n\n确定重装吗？",
+            "确认重装", MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.Yes)
+        {
+            Append("已取消重装 " + target + "。\n");
+            return;
+        }
+
+        bool webWasRunning = _webRunning || (_webProcess is { } live && !live.HasExited);
+        if (webWasRunning)
+        {
+            Append("重装需要先停止 dsh web，完成后会自动恢复运行。\n");
+            await StopWebProcessAsync();
+        }
+
+        SetBusy(true);
+        StartButton.IsEnabled = false;
+        var ct = BeginOp("重装 DSH " + target);
+        try
+        {
+            Append("==== 开始重装 @deepseek-ai/dsh " + target + "（先卸载再下载） ====\n");
+            string ps1 = Path.Combine(_paths.Root, "update-dsh.ps1");
+            string psCmd = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; & '" + ps1.Replace("'", "''") + "' -Reinstall -TargetVersion '" + target + "'";
+            int code = await RunStreamingAsync(
+                "powershell.exe",
+                "-NoProfile -ExecutionPolicy Bypass -Command \"" + psCmd + "\"",
+                _paths.Root,
+                ct);
+
+            Append(code == 0 ? "重装流程结束（成功）。\n"
+                 : code == 2 ? "重装流程结束：已跳过，未做更改。\n"
+                 : "重装流程结束（exit code: " + code + "）。\n");
+            TrayBalloon("DSH 重装",
+                code == 0 ? "已重装 " + target : code == 2 ? "已跳过重装" : "重装失败（exit code: " + code + "）",
+                code == 0 ? Forms.ToolTipIcon.Info : Forms.ToolTipIcon.Warning);
+
+            RefreshInstalledVersion();
+
+            if (code == 0)
+            {
+                await CompatPatchAsync();
+                await MigrateSessionsAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            Append("!! [错误] 重装失败: " + ex.Message + "\n");
+        }
+        finally
+        {
+            EndOp(ct.IsCancellationRequested);
+            StartButton.IsEnabled = true;
+            SetBusy(false);
+            // 恢复重装前自动停掉的 web：失败/取消同样恢复；程序退出中不拉活。
+            if (webWasRunning && !_reallyExit)
+            {
+                try
+                {
+                    Append("正在恢复 dsh web ...\n");
+                    await StartWebAsync();
+                }
+                catch (Exception ex2)
+                {
+                    Append("!! [警告] web 自动恢复失败: " + ex2.Message + "（可手动点「启动」重试）\n");
+                }
+            }
         }
     }
 
@@ -1666,6 +2150,7 @@ public partial class MainWindow : Window
     /// </summary>
     private void SetMode(CurrentModeCollection mode)
     {
+        bool changed = mode != _currentMode;
         _currentMode = mode;
         if (_settings.LastMode != (int)mode)   // 设置持久化：记录上次使用的侧栏模式
         {
@@ -1673,6 +2158,7 @@ public partial class MainWindow : Window
             _settings.Save();
         }
         ApplyMode();
+        if (changed) AnimateEditionPane(DisplayBorder);
         CenterSidebarOn((int)mode);   // F17：选中模式自动转到视野正中
     }
 
@@ -1681,6 +2167,35 @@ public partial class MainWindow : Window
     private void SideBtnFetch_Click(object sender, RoutedEventArgs e) => SideBtnNavigate(CurrentModeCollection.插件获取);
     private void SideBtnSkills_Click(object sender, RoutedEventArgs e) => SideBtnNavigate(CurrentModeCollection.技能);
     private void SideBtnFetchSkills_Click(object sender, RoutedEventArgs e) => SideBtnNavigate(CurrentModeCollection.获取技能);
+
+    // 轮盘第 6/7 位：推荐插件/技能——转到正中后打开多选安装窗（不是内容模式，不切 _currentMode）
+    private void SideBtnRecPlugins_Click(object sender, RoutedEventArgs e) => SideBtnOpenPicker(5, plugins: true);
+    private void SideBtnRecSkills_Click(object sender, RoutedEventArgs e) => SideBtnOpenPicker(6, plugins: false);
+
+    private RecommendedPickerWindow? _pickerWindow;   // 单实例：快速连点不许多开（多个推荐窗可并发跑多组安装）
+
+    private void SideBtnOpenPicker(int wheelIndex, bool plugins)
+    {
+        CenterSidebarOn(wheelIndex);
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            try
+            {
+                if (_pickerWindow is not null && _pickerWindow.IsLoaded)
+                {
+                    _pickerWindow.Activate();
+                    return;
+                }
+                _pickerWindow = new RecommendedPickerWindow(this, plugins);
+                _pickerWindow.Closed += (_, _) => _pickerWindow = null;
+                _pickerWindow.Show();
+            }
+            catch (Exception ex) { Append("!! [错误] 打开推荐列表失败: " + ex.Message + "\n"); }
+        };
+        timer.Start();
+    }
 
     /// <summary>美化 17：点击不在正中的侧栏按钮——先把它转到正中（250ms），再切模式，手感更跟手。</summary>
     private void SideBtnNavigate(CurrentModeCollection mode)
@@ -1694,32 +2209,23 @@ public partial class MainWindow : Window
 
     private void UpdateSidebarSelection()
     {
-        System.Windows.Media.Brush activeBg = BrushOf("#7C3AED");   // UX 对比度：夜间主按钮 #8B5CF6(4.23:1) → #7C3AED(5.70:1)
-        System.Windows.Media.Brush idleBg = BrushOf("#5F333333");
-        SideBtnVersions.Background = _currentMode == CurrentModeCollection.DSH版本 ? activeBg : idleBg;
-        SideBtnPlugins.Background = _currentMode == CurrentModeCollection.DSH插件 ? activeBg : idleBg;
-        SideBtnFetch.Background = _currentMode == CurrentModeCollection.插件获取 ? activeBg : idleBg;
-        SideBtnSkills.Background = _currentMode == CurrentModeCollection.技能 ? activeBg : idleBg;
-        SideBtnFetchSkills.Background = _currentMode == CurrentModeCollection.获取技能 ? activeBg : idleBg;
-        SideBtnVersions.FontWeight = _currentMode == CurrentModeCollection.DSH版本 ? System.Windows.FontWeights.Bold : System.Windows.FontWeights.Normal;
-        SideBtnPlugins.FontWeight = _currentMode == CurrentModeCollection.DSH插件 ? System.Windows.FontWeights.Bold : System.Windows.FontWeights.Normal;
-        SideBtnFetch.FontWeight = _currentMode == CurrentModeCollection.插件获取 ? System.Windows.FontWeights.Bold : System.Windows.FontWeights.Normal;
-        SideBtnSkills.FontWeight = _currentMode == CurrentModeCollection.技能 ? System.Windows.FontWeights.Bold : System.Windows.FontWeights.Normal;
-        SideBtnFetchSkills.FontWeight = _currentMode == CurrentModeCollection.获取技能 ? System.Windows.FontWeights.Bold : System.Windows.FontWeights.Normal;
-
-        // F17：活动按钮主题紫光晕（每次新建实例，避免共享 Effect 的潜在问题）
-        System.Windows.Media.Effects.DropShadowEffect Glow() => new()
+        bool themed = _edition is not null;
+        var active = (SolidColorBrush)BrushOf(themed ? _inks[2] : "#7C3AED");
+        var idle = BrushOf(themed ? _inks[3] : "#5F333333");
+        var idleText = themed ? BrushOf(_inks[1]) : System.Windows.Media.Brushes.White;
+        for (int i = 0; i < _sideButtons.Count; i++)
         {
-            Color = System.Windows.Media.Color.FromRgb(0x8B, 0x5C, 0xF6),
-            BlurRadius = 14,
-            ShadowDepth = 0,
-            Opacity = 0.9
-        };
-        SideBtnVersions.Effect = _currentMode == CurrentModeCollection.DSH版本 ? Glow() : null;
-        SideBtnPlugins.Effect = _currentMode == CurrentModeCollection.DSH插件 ? Glow() : null;
-        SideBtnFetch.Effect = _currentMode == CurrentModeCollection.插件获取 ? Glow() : null;
-        SideBtnSkills.Effect = _currentMode == CurrentModeCollection.技能 ? Glow() : null;
-        SideBtnFetchSkills.Effect = _currentMode == CurrentModeCollection.获取技能 ? Glow() : null;
+            var button = _sideButtons[i];
+            bool selected = i == (int)_currentMode;
+            button.Background = selected ? active : idle;
+            button.Foreground = selected ? System.Windows.Media.Brushes.White : idleText;
+            button.FontWeight = selected ? FontWeights.Bold : FontWeights.Normal;
+            button.Effect = selected ? new System.Windows.Media.Effects.DropShadowEffect
+            {
+                Color = themed ? active.Color : System.Windows.Media.Color.FromRgb(0x8B, 0x5C, 0xF6),
+                BlurRadius = 14, ShadowDepth = 0, Opacity = 0.9
+            } : null;
+        }
     }
 
     private void ApplyMode()
@@ -1740,6 +2246,7 @@ public partial class MainWindow : Window
                              : "可用的DSH 版本 (双击进入GitHub)";
 
         UpdateButton.Visibility = versions ? Visibility.Visible : Visibility.Collapsed;
+        ReinstallButton.Visibility = versions ? Visibility.Visible : Visibility.Collapsed;
         EnsureHealthButton();
         if (_healthBtn is not null) _healthBtn.Visibility = plugins ? Visibility.Visible : Visibility.Collapsed;
         DeletePluginButton.Visibility = (plugins || skills) ? Visibility.Visible : Visibility.Collapsed;
@@ -1769,7 +2276,7 @@ public partial class MainWindow : Window
         }
         else if (skills)
         {
-            _ = Task.Run(LoadSkillsAsync);
+            _ = Task.Run(() => LoadSkillsAsync());
         }
         else
         {
@@ -1813,13 +2320,28 @@ public partial class MainWindow : Window
     /// 插件扫描
     /// </summary>
     /// <returns></returns>
-    private async Task LoadPluginsAsync(bool AutoScan = false)
-    {
+    private string[] GetSelectedPluginKeys() => VersionList.SelectedItems.OfType<UiItem>()
+        .Where(item => item.SkillName is null && item.Plugin is not null)
+        .Select(item => item.Plugin!.Name).ToArray();
 
+    private string[] GetSelectedSkillKeys() => VersionList.SelectedItems.OfType<UiItem>()
+        .Where(item => item.SkillName is not null)
+        .Select(item => item.SkillName!).ToArray();
+
+    private async Task LoadPluginsAsync(bool AutoScan = false, IReadOnlyCollection<string>? selectionKeys = null)
+    {
         if (_paths is null) return;
         int gen = _modeGeneration;
+        IReadOnlyCollection<string>? restoreKeys = selectionKeys?.ToArray();
         try
         {
+            // 手工刷新必须在骨架清空选择前捕获完整 key 集；自动扫描则在最终提交前捕获最新选择。
+            if (!AutoScan && restoreKeys is null)
+            {
+                restoreKeys = Dispatcher.CheckAccess()
+                    ? GetSelectedPluginKeys()
+                    : await Dispatcher.InvokeAsync(() => GetSelectedPluginKeys());
+            }
             if (!AutoScan)
             {
                 Append("正在扫描本地已安装插件 (profile web) ...\n");
@@ -1830,22 +2352,21 @@ public partial class MainWindow : Window
             await DshPluginService.ResolveLatestVersionsAsync(_paths, plugins, Append).ConfigureAwait(false);
 
             if (gen != _modeGeneration) return;
-            _ = Dispatcher.BeginInvoke(new Action(() =>
+            // 等待真实 UI commit 完成，调用方才能安全地结束 busy。
+            await Dispatcher.InvokeAsync(new Action(() =>
             {
                 if (gen != _modeGeneration) return;
+                // 批操作期间的旧自动扫描不得覆盖最终手工刷新；手工刷新允许在 busy 内提交。
+                if (AutoScan && _busy) return;
                 // 模式已切走时不覆盖当前显示（gen 在线程池捕获，可能晚于下次模式切换）
                 if (_currentMode != CurrentModeCollection.DSH插件) return;
-                // 重扫保留选中项：自动刷新不再打断用户选择
-                string? selectedName = (VersionList.SelectedItem as UiItem)?.Plugin?.Name;
+                restoreKeys ??= GetSelectedPluginKeys();
                 _items.Clear();
-                UiItem? reselect = null;
-                foreach (PluginInfo p in plugins)
-                {
-                    var it = UiItem.PluginItem(p);
-                    _items.Add(it);
-                    if (selectedName is not null && p.Name == selectedName) reselect = it;
-                }
-                if (reselect is not null) VersionList.SelectedItem = reselect;
+                var newItems = plugins.Select(UiItem.PluginItem).ToList();
+                foreach (UiItem item in newItems) _items.Add(item);
+                foreach (UiItem selected in BatchOperationPlanner.RestoreSelection(
+                    newItems, item => item.Plugin?.Name, restoreKeys))
+                    VersionList.SelectedItems.Add(selected);
                 if (!AutoScan)
                     Append("插件扫描完成，共 " + plugins.Count + " 个插件。\n");
                 UpdateButtonsForSelection();
@@ -1857,24 +2378,34 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task LoadSkillsAsync()
+    private async Task LoadSkillsAsync(IReadOnlyCollection<string>? selectionKeys = null)
     {
         if (_paths is null) return;
         int gen = _modeGeneration;
+        IReadOnlyCollection<string>? restoreKeys = selectionKeys?.ToArray();
         try
         {
+            if (restoreKeys is null)
+            {
+                restoreKeys = Dispatcher.CheckAccess()
+                    ? GetSelectedSkillKeys()
+                    : await Dispatcher.InvokeAsync(() => GetSelectedSkillKeys());
+            }
             Append("正在扫描 ~/.dsh/skills 下的技能...\n");
             ShowSkeleton();
             var skills = await Task.Run(() => DshPluginService.ScanSkillsWithState(_paths)).ConfigureAwait(false);
             if (gen != _modeGeneration) return;
-            _ = Dispatcher.BeginInvoke(new Action(() =>
+            await Dispatcher.InvokeAsync(new Action(() =>
             {
                 if (gen != _modeGeneration) return;
                 // 模式已切走时不覆盖当前显示
                 if (_currentMode != CurrentModeCollection.技能) return;
                 _items.Clear();
-                foreach (var (name, enabled) in skills)
-                    _items.Add(UiItem.Skill(name, enabled));
+                var newItems = skills.Select(skill => UiItem.Skill(skill.Name, skill.Enabled)).ToList();
+                foreach (UiItem item in newItems) _items.Add(item);
+                foreach (UiItem selected in BatchOperationPlanner.RestoreSelection(
+                    newItems, item => item.SkillName, restoreKeys))
+                    VersionList.SelectedItems.Add(selected);
                 Append("技能扫描完成，共 " + skills.Count + " 个技能。\n");
                 UpdateButtonsForSelection();
             }));
@@ -1889,55 +2420,117 @@ public partial class MainWindow : Window
     {
         if (_paths is null || _busy) return;
 
-        // 技能管理模式：整个目录移入回收站（可从回收站还原，比直接删安全）
+        // 技能：快照所有选中名字；成功删除的自然消失，失败项在最终刷新后仍保持选中。
         if (_currentMode == CurrentModeCollection.技能)
         {
-            if (VersionList.SelectedItem is not UiItem { SkillName: { } delSkill }) return;
+            var selectedSkills = VersionList.SelectedItems.OfType<UiItem>()
+                .Where(item => item.SkillName is not null)
+                .Select(item => item.SkillName!).ToList();
+            if (selectedSkills.Count == 0) return;
             var confirm = System.Windows.MessageBox.Show(
-                "确定删除技能 " + delSkill + " 吗？\n整个目录将移入回收站（需要时可从回收站还原）。",
+                "确定删除选中的 " + selectedSkills.Count + " 个技能吗？\n" +
+                string.Join("、", selectedSkills.Take(6)) + (selectedSkills.Count > 6 ? " 等" : "") +
+                "\n整个目录将移入回收站（需要时可从回收站还原）。",
                 "删除技能", MessageBoxButton.YesNo, MessageBoxImage.Warning);
             if (confirm != MessageBoxResult.Yes) return;
             SetBusy(true);
+            var skillCt = BeginOp("删除技能（" + selectedSkills.Count + " 项）");
             try
             {
-                Append("==== 删除技能 " + delSkill + " ====\n");
-                DshPluginService.DeleteSkill(_paths, delSkill);
-                Append("已移入回收站。\n");
-                await LoadSkillsAsync();
+                Append("==== 批量删除技能（" + selectedSkills.Count + " 项） ====\n");
+                var results = await BatchOperationPlanner.RunSerialAsync(selectedSkills, (name, token) =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    DshPluginService.DeleteSkill(_paths, name);
+                    Append("已移入回收站：" + name + "。\n");
+                    return Task.CompletedTask;
+                }, skillCt);
+                foreach (var result in results.Where(result => result.Error is not null))
+                    Append("!! [错误] 删除技能 " + result.Item + " 失败: " + result.Error!.Message + "\n");
+                int failed = results.Count(result => result.Error is not null);
+                Append("技能删除结束：成功 " + (results.Count - failed) + "，失败 " + failed + "。\n");
             }
             catch (Exception ex)
             {
-                Append("!! [错误] 删除技能失败: " + ex.Message + "\n");
+                Append("!! [错误] 批量删除技能失败: " + ex.Message + "\n");
             }
-            finally { SetBusy(false); }
+            finally
+            {
+                try { await LoadSkillsAsync(selectedSkills); }
+                catch (Exception ex) { Append("!! [错误] 删除后的技能刷新失败: " + ex.Message + "\n"); }
+                EndOp(skillCt.IsCancellationRequested);
+                SetBusy(false);
+            }
             return;
         }
 
-        if (VersionList.SelectedItem is not UiItem { Plugin: { } plugin }) return;
+        if (_currentMode != CurrentModeCollection.DSH插件) return;
+        var selectedPlugins = VersionList.SelectedItems.OfType<UiItem>()
+            .Where(item => item.SkillName is null && item.Plugin is not null)
+            .Select(item => item.Plugin!).ToList();
+        if (selectedPlugins.Count == 0) return;
+
+        string names = string.Join("、", selectedPlugins.Take(6).Select(plugin => plugin.Name)) +
+            (selectedPlugins.Count > 6 ? " 等" : "");
+        var confirmDel = System.Windows.MessageBox.Show(
+            "确定删除选中的 " + selectedPlugins.Count + " 个插件吗？\n" + names +
+            "\n删除后 60 秒内可在底部点「撤销」串行恢复规格已验证的插件；无法可靠恢复的项会单独列出。",
+            "删除插件", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+        if (confirmDel != MessageBoxResult.Yes) return;
 
         SetBusy(true);
-        var ct = BeginOp("删除插件 " + plugin.Name);
+        var ct = BeginOp("删除插件（" + selectedPlugins.Count + " 项）");
         try
         {
-            Append("==== 删除插件 " + plugin.Name + " ====\n");
-            string args = "\"" + _paths.DshBin + "\" plugin --profile web remove \"" + plugin.Name + "\"";
-            int code = await RunStreamingAsync(_paths.Node, args, _paths.ProfileWeb, ct);
-            Append(code == 0 ? "删除完成。\n" : "删除结束（exit code: " + code + "）。\n");
-            if (code == 0)
+            Append("==== 批量删除插件（" + selectedPlugins.Count + " 项） ====\n");
+            var results = await BatchOperationPlanner.RunSerialAsync(selectedPlugins, async (plugin, token) =>
             {
-                // F10：记录可撤销的重装规格（GitHub 插件用原始 spec，npm 插件锁回当前版本）
-                string spec = plugin.IsGithub ? plugin.Spec : plugin.Name + "@" + plugin.InstalledVersion;
-                ShowUndoChip(plugin.Name, spec);
-                TrayBalloon("插件已删除", plugin.Name + " 已删除，60 秒内可在底部点「撤销」恢复。", Forms.ToolTipIcon.Info);
+                Append("删除 " + plugin.Name + " ...\n");
+                string args = "\"" + _paths.DshBin + "\" plugin --profile web remove \"" + plugin.Name + "\"";
+                int code = await RunStreamingAsync(_paths.Node, args, _paths.ProfileWeb, token);
+                if (code != 0)
+                {
+                    token.ThrowIfCancellationRequested();
+                    throw new InvalidOperationException("exit code: " + code);
+                }
+                Append("已删除 " + plugin.Name + "。\n");
+            }, ct);
+            foreach (var result in results.Where(result => result.Error is not null))
+                Append("!! [错误] 删除插件 " + result.Item.Name + " 失败: " + result.Error!.Message + "\n");
+            var successfulDeletes = results.Where(result => result.Succeeded).ToList();
+            var undoEntries = new List<BatchUndoEntry>();
+            int unrecoverable = 0;
+            foreach (var result in successfulDeletes)
+            {
+                var plugin = result.Item;
+                var entry = BatchOperationPlanner.CreateUndoEntry(
+                    plugin.Name, plugin.Spec, plugin.InstalledVersion, plugin.IsLocal, plugin.IsGithub);
+                if (entry is null)
+                {
+                    unrecoverable++;
+                    Append("!! [撤销不可用] " + plugin.Name + " 已删除，但原规格/安装版本无法安全恢复，未加入撤销批次。\n");
+                }
+                else undoEntries.Add(entry);
             }
-            await LoadPluginsAsync();
+            if (undoEntries.Count > 0) ShowUndoChip(undoEntries);
+            int deletedCount = successfulDeletes.Count;
+            int failed = results.Count - deletedCount;
+            Append("插件删除结束：成功 " + deletedCount + "，失败 " + failed + "，可撤销 " + undoEntries.Count +
+                (unrecoverable > 0 ? "，不可安全恢复 " + unrecoverable : "") +
+                (ct.IsCancellationRequested ? "，已取消剩余项" : "") + "。\n");
+            TrayBalloon("插件批量删除", "成功 " + deletedCount + " 个，失败 " + failed + " 个" +
+                (undoEntries.Count > 0 ? "；60 秒内可撤销 " + undoEntries.Count + " 个" : "") +
+                (unrecoverable > 0 ? "；" + unrecoverable + " 个不可安全恢复。" : "。"),
+                failed == 0 && !ct.IsCancellationRequested ? Forms.ToolTipIcon.Info : Forms.ToolTipIcon.Warning);
         }
         catch (Exception ex)
         {
-            Append("!! [错误] 删除插件失败: " + ex.Message + "\n");
+            Append("!! [错误] 批量删除插件失败: " + ex.Message + "\n");
         }
         finally
         {
+            try { await LoadPluginsAsync(false, selectedPlugins.Select(plugin => plugin.Name).ToArray()); }
+            catch (Exception ex) { Append("!! [错误] 删除后的插件刷新失败: " + ex.Message + "\n"); }
             EndOp(ct.IsCancellationRequested);
             SetBusy(false);
         }
@@ -1945,32 +2538,76 @@ public partial class MainWindow : Window
 
     private async void UpdatePluginButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_paths is null || _busy) return;
-        if (VersionList.SelectedItem is not UiItem { Plugin: { } plugin }) return;
+        if (_paths is null || _busy || _currentMode != CurrentModeCollection.DSH插件) return;
+        var selectedPlugins = VersionList.SelectedItems.OfType<UiItem>()
+            .Where(item => item.SkillName is null && item.Plugin is not null)
+            .Select(item => item.Plugin!).ToList();
+        if (selectedPlugins.Count == 0 || !selectedPlugins.Any(plugin => !plugin.IsLocal)) return;
 
-        string target;
-        if (plugin.IsGithub)
-            target = plugin.Spec;
-        else if (!string.IsNullOrEmpty(plugin.LatestVersion))
-            target = plugin.Name + "@" + plugin.LatestVersion;   // 指定具体版本，绕过 pnpm 的 minimumReleaseAge 拦截
-        else
-            target = plugin.Name + "@latest";
         SetBusy(true);
-        var ct = BeginOp("更新插件 " + plugin.Name);
+        var ct = BeginOp("检查并更新插件（" + selectedPlugins.Count + " 项）");
+        int updated = 0, skipped = 0;
         try
         {
-            Append("==== 更新插件 " + plugin.Name + " （" + target + "） ====\n");
-            int code = await InstallPluginAsync(target);
-            Append(code == 0 ? "更新完成。\n" : "更新结束（exit code: " + code + "）。\n");
-            TrayBalloon("插件更新", code == 0 ? plugin.Name + " 更新完成" : plugin.Name + " 更新失败（exit code: " + code + "）", code == 0 ? Forms.ToolTipIcon.Info : Forms.ToolTipIcon.Warning);
-            await LoadPluginsAsync();
+            Append("==== 逐项检查并更新插件（" + selectedPlugins.Count + " 项，严格串行） ====\n");
+            var results = await BatchOperationPlanner.RunSerialAsync(selectedPlugins, async (selected, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                // 前一项安装可能改变共享依赖：每项都重新读取当前安装信息，而不是信任旧 UiItem。
+                var current = await Task.Run(() => DshPluginService.ScanPlugins(_paths)
+                    .FirstOrDefault(plugin => string.Equals(plugin.Name, selected.Name, StringComparison.OrdinalIgnoreCase)));
+                if (current is null)
+                {
+                    skipped++;
+                    Append("跳过 " + selected.Name + "：插件已不存在。\n");
+                    return;
+                }
+                await DshPluginService.ResolveLatestVersionsAsync(_paths, new List<PluginInfo> { current }, Append);
+                token.ThrowIfCancellationRequested();
+                var decision = BatchOperationPlanner.DecideUpdate(
+                    current.Name, current.Spec, current.IsLocal, current.IsGithub, current.HasUpdate, current.LatestVersion);
+                switch (decision.Kind)
+                {
+                    case BatchUpdateKind.SkipLocal:
+                        skipped++;
+                        Append("跳过 local 插件 " + current.Name + "。\n");
+                        return;
+                    case BatchUpdateKind.CheckFailed:
+                        skipped++;
+                        Append("!! [更新检查失败] " + current.Name + "：未取得最新版本，未执行安装。\n");
+                        return;
+                    case BatchUpdateKind.NoUpdate:
+                        skipped++;
+                        Append(current.Name + " 已是最新（" + current.InstalledVersion + "），跳过。\n");
+                        return;
+                }
+
+                Append("更新 " + current.Name + " （" + decision.Target + "） ...\n");
+                int code = await InstallPluginAsync(decision.Target!, preserveGithubSpec: decision.PreserveGithubSpec);
+                if (code != 0)
+                {
+                    token.ThrowIfCancellationRequested();
+                    throw new InvalidOperationException("exit code: " + code);
+                }
+                updated++;
+                Append(current.Name + " 更新完成。\n");
+            }, ct);
+            foreach (var result in results.Where(result => result.Error is not null))
+                Append("!! [错误] 更新插件 " + result.Item.Name + " 失败: " + result.Error!.Message + "\n");
+            int failed = results.Count(result => result.Error is not null);
+            Append("插件更新结束：更新 " + updated + "，跳过 " + skipped + "，失败 " + failed +
+                (ct.IsCancellationRequested ? "，已取消剩余项" : "") + "。\n");
+            TrayBalloon("插件批量更新", "更新 " + updated + " 个，跳过 " + skipped + " 个，失败 " + failed + " 个",
+                failed == 0 && !ct.IsCancellationRequested ? Forms.ToolTipIcon.Info : Forms.ToolTipIcon.Warning);
         }
         catch (Exception ex)
         {
-            Append("!! [错误] 更新插件失败: " + ex.Message + "\n");
+            Append("!! [错误] 批量更新插件失败: " + ex.Message + "\n");
         }
         finally
         {
+            try { await LoadPluginsAsync(false, selectedPlugins.Select(plugin => plugin.Name).ToArray()); }
+            catch (Exception ex) { Append("!! [错误] 更新后的插件刷新失败: " + ex.Message + "\n"); }
             EndOp(ct.IsCancellationRequested);
             SetBusy(false);
         }
@@ -1982,42 +2619,91 @@ public partial class MainWindow : Window
         // 技能管理模式：SKILL.md ↔ SKILL.md.disabled 改名标记实现启停（DSH 只发现含 SKILL.md 的目录）
         if (_currentMode == CurrentModeCollection.技能)
         {
-            if (VersionList.SelectedItem is not UiItem { SkillName: { } skillName } skillItem) return;
-            bool enableSkill = !skillItem.SkillEnabled;
+            var selectedSkills = VersionList.SelectedItems.OfType<UiItem>()
+                .Where(item => item.SkillName is not null).ToList();
+            bool? requested = BatchOperationPlanner.SelectToggleTarget(selectedSkills.Select(item => item.SkillEnabled));
+            if (requested is not { } enableSkill) return;
+
             SetBusy(true);
+            var ct = BeginOp((enableSkill ? "启用" : "禁用") + "技能（" + selectedSkills.Count + " 项）");
+            int changed = 0, skipped = 0;
             try
             {
-                Append("==== " + (enableSkill ? "启用" : "禁用") + "技能 " + skillName + " ====\n");
-                DshPluginService.SetSkillEnabled(_paths, skillName, enableSkill);
-                Append(enableSkill ? "已启用（SKILL.md 恢复，DSH 下次扫描即可发现）。\n"
-                                   : "已禁用（SKILL.md 改名标记，DSH 不再发现该技能）。\n");
-                await LoadSkillsAsync();
+                Append("==== 批量" + (enableSkill ? "启用" : "禁用") + "技能（" + selectedSkills.Count + " 项） ====\n");
+                var results = await BatchOperationPlanner.RunSerialAsync(selectedSkills, (item, token) =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (item.SkillEnabled == enableSkill)
+                    {
+                        skipped++;
+                        return Task.CompletedTask;
+                    }
+                    DshPluginService.SetSkillEnabled(_paths, item.SkillName!, enableSkill);
+                    changed++;
+                    Append(item.SkillName + "：" + (enableSkill ? "已启用" : "已禁用") + "。\n");
+                    return Task.CompletedTask;
+                }, ct);
+                foreach (var result in results.Where(result => result.Error is not null))
+                    Append("!! [错误] 技能 " + result.Item.SkillName + " 状态切换失败: " + result.Error!.Message + "\n");
+                int failed = results.Count(result => result.Error is not null);
+                Append("技能状态切换结束：成功 " + changed + "，跳过 " + skipped + "，失败 " + failed + "。\n");
             }
             catch (Exception ex)
             {
-                Append("!! [错误] 技能状态切换失败: " + ex.Message + "\n");
+                Append("!! [错误] 批量技能状态切换失败: " + ex.Message + "\n");
             }
-            finally { SetBusy(false); }
+            finally
+            {
+                try { await LoadSkillsAsync(selectedSkills.Select(item => item.SkillName!).ToArray()); }
+                catch (Exception ex) { Append("!! [错误] 技能刷新失败: " + ex.Message + "\n"); }
+                EndOp(ct.IsCancellationRequested);
+                SetBusy(false);
+            }
             return;
         }
 
-        if (VersionList.SelectedItem is not UiItem { Plugin: { } plugin }) return;
+        if (_currentMode != CurrentModeCollection.DSH插件) return;
+        var selectedPlugins = VersionList.SelectedItems.OfType<UiItem>()
+            .Where(item => item.SkillName is null && item.Plugin is not null)
+            .Select(item => item.Plugin!).ToList();
+        var toggleable = selectedPlugins.Where(plugin => plugin.CanToggle).ToList();
+        bool? requestedPlugin = BatchOperationPlanner.SelectToggleTarget(toggleable.Select(plugin => plugin.IsEnabled));
+        if (requestedPlugin is not { } enable) return;
 
-        bool enable = !plugin.IsEnabled;
         SetBusy(true);
+        var pluginCt = BeginOp((enable ? "开启" : "禁用") + "插件（" + selectedPlugins.Count + " 项）");
+        int changedPlugins = 0, skippedPlugins = 0;
         try
         {
-            Append("==== " + (enable ? "开启" : "禁用") + "插件 " + plugin.Name + " ====\n");
-            DshPluginService.SetPluginEnabled(_paths, plugin, enable);
-            Append("已写入 cordis.patch.yml（" + (enable ? "开启" : "禁用") + "）。\n");
-            await LoadPluginsAsync();
+            Append("==== 批量" + (enable ? "开启" : "禁用") + "插件（" + selectedPlugins.Count + " 项） ====\n");
+            var results = await BatchOperationPlanner.RunSerialAsync(selectedPlugins, (plugin, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                if (!plugin.CanToggle || plugin.IsEnabled == enable)
+                {
+                    skippedPlugins++;
+                    if (!plugin.CanToggle) Append("跳过 " + plugin.Name + "：没有可切换的 EntryIds。\n");
+                    return Task.CompletedTask;
+                }
+                DshPluginService.SetPluginEnabled(_paths, plugin, enable);
+                changedPlugins++;
+                Append(plugin.Name + "：已写入 cordis.patch.yml（" + (enable ? "开启" : "禁用") + "）。\n");
+                return Task.CompletedTask;
+            }, pluginCt);
+            foreach (var result in results.Where(result => result.Error is not null))
+                Append("!! [错误] 插件 " + result.Item.Name + " 状态切换失败: " + result.Error!.Message + "\n");
+            int failed = results.Count(result => result.Error is not null);
+            Append("插件状态切换结束：成功 " + changedPlugins + "，跳过 " + skippedPlugins + "，失败 " + failed + "。\n");
         }
         catch (Exception ex)
         {
-            Append("!! [错误] 插件状态切换失败: " + ex.Message + "\n");
+            Append("!! [错误] 批量插件状态切换失败: " + ex.Message + "\n");
         }
         finally
         {
+            try { await LoadPluginsAsync(false, selectedPlugins.Select(plugin => plugin.Name).ToArray()); }
+            catch (Exception ex) { Append("!! [错误] 插件刷新失败: " + ex.Message + "\n"); }
+            EndOp(pluginCt.IsCancellationRequested);
             SetBusy(false);
         }
     }
@@ -2025,21 +2711,40 @@ public partial class MainWindow : Window
     private void UpdateButtonsForSelection()
     {
         var item = VersionList.SelectedItem as UiItem;
+        var selectedItems = VersionList.SelectedItems.OfType<UiItem>().ToList();
         bool versions = _currentMode == CurrentModeCollection.DSH版本;
         bool plugins = _currentMode == CurrentModeCollection.DSH插件;
         bool fetch = _currentMode == CurrentModeCollection.插件获取;
         bool skills = _currentMode == CurrentModeCollection.技能;
         bool fetchSkills = _currentMode == CurrentModeCollection.获取技能;
-        bool skillSel = skills && item?.SkillName is not null;
+        var selectedPlugins = plugins
+            ? selectedItems.Where(selected => selected.SkillName is null && selected.Plugin is not null)
+                .Select(selected => selected.Plugin!).ToList()
+            : new List<PluginInfo>();
+        var selectedSkills = skills
+            ? selectedItems.Where(selected => selected.SkillName is not null).ToList()
+            : new List<UiItem>();
+        bool skillSel = selectedSkills.Count > 0;
+        var toggleablePlugins = selectedPlugins.Where(plugin => plugin.CanToggle).ToList();
+        bool? pluginTarget = BatchOperationPlanner.SelectToggleTarget(toggleablePlugins.Select(plugin => plugin.IsEnabled));
+        bool? skillTarget = BatchOperationPlanner.SelectToggleTarget(selectedSkills.Select(selected => selected.SkillEnabled));
 
-        UpdateButton.IsEnabled = versions && item != null && !_busy && !_webRunning && item.Plugin == null;
-        DeletePluginButton.IsEnabled = (plugins && item?.Plugin != null && !_busy) || (skillSel && !_busy);
-        UpdatePluginButton.IsEnabled = plugins && item?.Plugin is { HasUpdate: true } && !_busy;
-        if (plugins && item?.Plugin is { } pl)
-            TogglePluginButton.Content = pl.IsEnabled ? "禁用" : "开启";
-        else if (skillSel)
-            TogglePluginButton.Content = item!.SkillEnabled ? "禁用" : "开启";
-        TogglePluginButton.IsEnabled = (plugins && item?.Plugin is { } && !_busy && item.Plugin.CanToggle) || (skillSel && !_busy);
+        // web 在跑也允许点更新：UpdateButton_Click 会自动停 web 并在结束后恢复
+        UpdateButton.IsEnabled = versions && item != null && !_busy && item.Plugin == null;
+        // 重装：只要求当前装了版本（不需要选中某个版本项——重装的就是当前装着的那个）
+        ReinstallButton.IsEnabled = versions && !_busy && !string.IsNullOrEmpty(_paths?.GetInstalledVersion());
+        DeletePluginButton.IsEnabled = !_busy && (selectedPlugins.Count > 0 || skillSel);
+        // 更新按钮只负责选择门禁；每项是否有新版本必须点击后重新查询，不能依赖旧缓存。
+        int updateCandidates = selectedPlugins.Count(plugin => !plugin.IsLocal);
+        UpdatePluginButton.IsEnabled = updateCandidates > 0 && !_busy;
+        UpdatePluginButton.Content = updateCandidates > 1 ? "更新 (" + updateCandidates + ")" : "更新插件";
+        if (pluginTarget is { } enablePlugins)
+            TogglePluginButton.Content = (enablePlugins ? "开启" : "禁用") +
+                (toggleablePlugins.Count > 1 ? " (" + toggleablePlugins.Count + ")" : "");
+        else if (skillTarget is { } enableSkills)
+            TogglePluginButton.Content = (enableSkills ? "启用" : "禁用") +
+                (selectedSkills.Count > 1 ? " (" + selectedSkills.Count + ")" : "");
+        TogglePluginButton.IsEnabled = !_busy && (pluginTarget is not null || skillTarget is not null);
         DownloadPluginButton.IsEnabled = (fetch || fetchSkills) && item != null && !string.IsNullOrEmpty(item.GithubUrl) && !_busy;
     }
     /// <summary>
@@ -2314,11 +3019,7 @@ public partial class MainWindow : Window
         {
             _ = AppendRemotePageAsync(_fetchEndPage + 1, _modeGeneration, _fetchSeq);
         }
-        else if (down && sv.VerticalOffset >= sv.ScrollableHeight - 1)
-        {
-            // P2-4 修复：翻页加载中滚到底直接忽略，不再 ScrollToTop 把用户拽回列表顶部
-            if (!_fetchBusy) sv.ScrollToTop();
-        }
+        // 触底但没有更多（或加载中）：什么都不做——ScrollToTop 拽回顶部的旧行为已移除
         else if (up && sv.VerticalOffset <= 0 && _fetchStartPage > 1 && !_fetchBusy)
         {
             _ = PrependRemotePageAsync(_fetchStartPage - 1, _modeGeneration, _fetchSeq);
@@ -2376,32 +3077,48 @@ public partial class MainWindow : Window
             SetBusy(false);
         }
     }
-    private async Task<int> InstallPluginAsync(string spec)
+    private async Task<int> InstallPluginAsync(
+        string spec,
+        bool preserveGithubSpec = false,
+        bool allowVerifiedLocalSpec = false)
     {
         if (_paths is null) return -1;
+        bool verifiedLocal = allowVerifiedLocalSpec && BatchOperationPlanner.IsSafeLocalSpec(spec);
 
-        // 装前预检：仅作兼容性提示，不再拦截安装（用户要求"不适配也照装，只提示"）。
-        // 覆盖全部安装入口：获取页下载 / 插件更新 / 撤销删除重装。
-        string? compatWarning = await DshPluginService.PreflightInstallCheckAsync(_paths, spec).ConfigureAwait(false);
+        // 本地撤销不做 registry 预检；其余入口保持仅提示、不拦截的兼容性预检。
+        string? compatWarning = verifiedLocal
+            ? null
+            : await DshPluginService.PreflightInstallCheckAsync(_paths, spec).ConfigureAwait(false);
         if (compatWarning is not null)
         {
             Append(compatWarning);
             TrayBalloon("兼容性提示", spec + " 未适配当前 dsh，仍继续安装", Forms.ToolTipIcon.Warning);
         }
 
-        // github 形态：优先解析 npm 包名从 registry 安装（registry 包自带构建产物，避免 git 缺 lib），
-        // npm 不可用或失败时再回退到 git；git 被 pnpm 拦构建时自动补 allowBuilds 并重试一次。
-        if (DshPluginService.TryGetOwnerRepo(spec) is not null)
-            return await InstallFromGithubSpecAsync(spec);
+        // 本地撤销有独立出口，绝不进入 GitHub/registry 识别或改写。
+        if (verifiedLocal)
+        {
+            Append("按原本地规格恢复 " + spec + " ...\n");
+            return (await RunDshPluginAddAsync(spec, allowVerifiedLocalSpec: true)).Code;
+        }
 
-        // 其余（npm name 或 name@version）直接交给 dsh plugin add
+        // 批量 GitHub 更新/撤销必须保留原 spec，不能从 HEAD package.json 改选 registry 版本。
+        if (DshPluginService.TryGetOwnerRepo(spec) is not null)
+            return await InstallFromGithubSpecAsync(spec, preserveGithubSpec);
+
+        // 其余 npm name@version 仍作为单个 quoted 参数交给 dsh。
         Append("安装 " + spec + " ...\n");
         return (await RunDshPluginAddAsync(spec)).Code;
     }
 
-    private async Task<int> InstallFromGithubSpecAsync(string spec)
+    private async Task<int> InstallFromGithubSpecAsync(string spec, bool preserveOriginalSpec = false)
     {
         if (_paths is null) return -1;
+        if (preserveOriginalSpec)
+        {
+            Append("保留原 GitHub spec，跳过 registry 改写: " + spec + "\n");
+            return await InstallOriginalGithubSpecAsync(spec);
+        }
         (string? npmName, string? npmVer) = await DshPluginService.FetchRepoPackageJsonAsync(spec);
         if (!string.IsNullOrEmpty(npmName) && DshPluginService.IsSafeToken(npmName))
         {
@@ -2419,18 +3136,78 @@ public partial class MainWindow : Window
             }
             if (probe.Code == 0 && !string.IsNullOrWhiteSpace(probe.Output))
             {
-                string npmSpec = npmVer is not null ? npmName + "@" + npmVer : npmName;
-                Append("优先从 npm 安装 " + npmSpec + "（registry 包自带构建产物，避免 git 缺失）...\n");
-                var r = await RunDshPluginAddAsync(npmSpec);
-                if (r.Code == 0) return 0;
-                Append("npm 安装失败（exit " + r.Code + "），回退 GitHub 安装。\n");
+                string? npmSpec = BatchOperationPlanner.BuildGithubRegistrySpec(npmName, npmVer);
+                if (npmSpec is null)
+                {
+                    Append("package.json 未提供明确安全版本，保留原 GitHub spec，不使用裸 npm 包名。\n");
+                }
+                else
+                {
+                    Append("优先从 npm 安装 " + npmSpec + "（registry 包自带构建产物，避免 git 缺失）...\n");
+                    var r = await RunDshPluginAddAsync(npmSpec);
+                    if (r.Code == 0) return 0;
+                    Append("npm 安装失败（exit " + r.Code + "），回退 GitHub 安装。\n");
+                }
             }
             else
             {
                 Append(npmName + " 未在 npm 发布，直接从 GitHub 安装。\n");
             }
         }
+        else
+        {
+            // 仓库 package.json 拉取失败（raw.githubusercontent.com / api.github.com 被拒、DNS 污染等）：
+            // 拿不到真实包名，用 repo 末段名猜一次 npm 包名探测 registry；探到就走 npm 安装，探不到才落 git。
+            // 网络全挂时 npm view 同样失败 → 体面降级：提示后走原 git 路径（缺 git 会失败并返回非 0，不炸 UI）。
+            string guess = DshPluginService.TryGetOwnerRepo(spec)?.repo ?? "";
+            if (guess.Length > 0 && DshPluginService.IsSafeToken(guess))
+            {
+                Append("无法读取仓库 package.json（GitHub 可能被拒），改用仓库名探测 npm: " + guess + " ...\n");
+                (int Code, string Output, string Error) gprobe;
+                try
+                {
+                    using var gcts = new CancellationTokenSource(20_000);
+                    gprobe = await RunCaptureAsync(_paths.Node, "\"" + _paths.NpmCli + "\" view \"" + guess + "\" version", _paths.Root, gcts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    Append("npm 探测超时（20s），跳过探测继续安装。\n");
+                    gprobe = (-1, "", "");
+                }
+                catch (Exception ex)
+                {
+                    Append("npm 探测异常: " + ex.Message + "，跳过探测继续安装。\n");
+                    gprobe = (-1, "", "");
+                }
+                if (gprobe.Code == 0 && !string.IsNullOrWhiteSpace(gprobe.Output))
+                {
+                    string gver = gprobe.Output.Trim();
+                    string? npmSpec = BatchOperationPlanner.BuildGithubRegistrySpec(guess, gver);
+                    if (npmSpec is null)
+                    {
+                        Append("npm 探测未返回明确安全版本，保留原 GitHub spec，不使用裸包名。\n");
+                    }
+                    else
+                    {
+                        Append("npm 上存在 " + npmSpec + "，优先从 npm 安装（registry 包自带构建产物，无需 git）...\n");
+                        var gr = await RunDshPluginAddAsync(npmSpec);
+                        if (gr.Code == 0) return 0;
+                        Append("npm 安装失败（exit " + gr.Code + "），回退 GitHub 安装。\n");
+                    }
+                }
+                else
+                {
+                    Append("npm 探测不到 " + guess + "（包未发布或网络不可用），回退 Git 安装（需要本机 git）。\n");
+                }
+            }
+        }
 
+        return await InstallOriginalGithubSpecAsync(spec);
+    }
+
+    /// <summary>只按原 GitHub spec 安装；registry 预检与批量保留路径共用 allowBuilds 重试。</summary>
+    private async Task<int> InstallOriginalGithubSpecAsync(string spec)
+    {
         if (_opCts?.IsCancellationRequested == true) return -1;
         Append("从 GitHub 安装 " + spec + " ...\n");
         var r2 = await RunDshPluginAddAsync(spec);
@@ -2447,15 +3224,19 @@ public partial class MainWindow : Window
         return r3.Code;
     }
 
-    private async Task<(int Code, string Text)> RunDshPluginAddAsync(string spec)
+    private async Task<(int Code, string Text)> RunDshPluginAddAsync(string spec, bool allowVerifiedLocalSpec = false)
     {
         if (_paths is null) return (-1, "");
-        if (!DshPluginService.IsSafeToken(spec))
+        bool verifiedLocal = allowVerifiedLocalSpec && BatchOperationPlanner.IsSafeLocalSpec(spec);
+        if (!DshPluginService.IsSafeToken(spec) && !verifiedLocal)
         {
             Append("!! [错误] 插件标识含非法字符，已阻止执行（命令行注入防护）。\n");
             return (-1, "");
         }
-        string args = "\"" + _paths.DshBin + "\" plugin --profile web add \"" + spec + "\"";
+        string quotedSpec = verifiedLocal
+            ? BatchOperationPlanner.QuoteLocalSpec(spec)!
+            : "\"" + spec + "\"";
+        string args = "\"" + _paths.DshBin + "\" plugin --profile web add " + quotedSpec;
         var r = await RunStreamingCaptureAsync(_paths.Node, args, _paths.ProfileWeb, _opCts?.Token ?? CancellationToken.None).ConfigureAwait(false);
         if (r.Code == 0) return r;
 
@@ -2502,13 +3283,14 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// 从 dsh plugin add 的失败输出中解析兼容性拦截详情（包@版本、当前 dsh 运行时版本、不兼容的依赖范围）。
-    /// 官方输出形如：Plugin <pkg>@<ver> is incompatible with dsh <rt>: peerDependencies {"@deepseek-ai/dsh-x":">=..."}...
+    /// 官方输出形如：Plugin <pkg>@<ver> is incompatible with dsh <rt>: requirements {...}...
+    /// （dsh 0.2.x 措辞为 "requirements"，旧版为 "peerDependencies"——两种都认；版本号限定字符集，不吞行内冒号。）
     /// </summary>
     private static (string Package, string Runtime, string PeerSummary)? ParseCompatibilityIssue(string text)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
         var m = System.Text.RegularExpressions.Regex.Match(
-            text, @"Plugin\s+(?<pkg>\S+?)\s+is incompatible with dsh\s+(?<rt>\S+?):\s+peerDependencies\s+(?<peers>\{.*?\})");
+            text, @"Plugin\s+(?<pkg>\S+?)\s+is incompatible with dsh\s+(?<rt>[0-9A-Za-z.+-]+):\s+(?:requirements|peerDependencies)\s+(?<peers>\{.*?\})");
         if (!m.Success) return null;
 
         // 把 peerDependencies JSON 里的范围值去重合并，避免几十条刷屏（通常所有范围都相同）
@@ -2555,7 +3337,7 @@ public partial class MainWindow : Window
         if (File.Exists(wy)) lines.AddRange(File.ReadAllLines(wy, Encoding.UTF8));
         else lines.AddRange(new[] { "packages:", "  - .", "", "nodeLinker: hoisted", "autoInstallPeers: false" });
 
-        if (lines.Exists(l => l.TrimEnd() == keyLine)) { Append("allowBuilds 条目已存在，跳过。\n"); return; }
+        if (lines.Exists(l => l.Trim() == keyLine.Trim())) { Append("allowBuilds 条目已存在，跳过。\n"); return; }
 
         int idx = lines.FindIndex(l => l.Trim() == "allowBuilds:");
         if (idx >= 0)
@@ -2606,6 +3388,9 @@ public partial class MainWindow : Window
 
         try { await p.WaitForExitAsync(ct).ConfigureAwait(false); }
         catch (OperationCanceledException) { try { p.Kill(entireProcessTree: true); } catch { } }
+        // WaitForExitAsync 不等 BeginOutputReadLine 的异步回调落地——dsh/pnpm 的报错/特征行恰恰在输出尾部，
+        // 退出后必须补一次同步 WaitForExit() 把 DataReceived 队列冲完（此刻只剩输出流 EOF 等待，毫秒级）。
+        try { p.WaitForExit(); } catch { }
 
         try { return p.ExitCode; }
         catch { return -1; }
@@ -2623,6 +3408,9 @@ public partial class MainWindow : Window
         p.BeginErrorReadLine();
         try { await p.WaitForExitAsync(ct).ConfigureAwait(false); }
         catch (OperationCanceledException) { try { p.Kill(entireProcessTree: true); } catch { } }
+        // WaitForExitAsync 不等异步输出回调落地——兼容性门禁/allowBuilds 的关键报错恰在输出尾部，
+        // 必须补一次同步 WaitForExit() 把 DataReceived 队列冲完（毫秒级，此时只等输出流 EOF）。
+        try { p.WaitForExit(); } catch { }
         int code; try { code = p.ExitCode; } catch { code = -1; }
         return (code, sb.ToString());
     }
@@ -2681,19 +3469,20 @@ public partial class MainWindow : Window
         try
         {
             string? tex = ResolveTexture();
-            if (tex is null) return;
-
-            BgNightLayer.Source = LoadBitmapImage(Path.Combine(tex, "Background_0.png"), 1600);
-            BgDayLayer.Source = LoadBitmapImage(Path.Combine(tex, "Background_1.png"), 1600);
-
-            _iconNight = LoadBitmapImage(Path.Combine(tex, "CurrentNight.png"));
-            _iconDay = LoadBitmapImage(Path.Combine(tex, "CurrentDaytime.png"));
+            if (tex is not null)
+            {
+                BgNightLayer.Source = LoadBitmapImage(Path.Combine(tex, "Background_0.png"), 1600);
+                BgDayLayer.Source = LoadBitmapImage(Path.Combine(tex, "Background_1.png"), 1600);
+                _iconNight = LoadBitmapImage(Path.Combine(tex, "CurrentNight.png"));
+                _iconDay = LoadBitmapImage(Path.Combine(tex, "CurrentDaytime.png"));
+            }
 
             BgNightLayer.Opacity = _timeMode == TimeMode.Night ? 1.0 : 0.0;
             BgDayLayer.Opacity = _timeMode == TimeMode.Daytime ? 1.0 : 0.0;
 
-            UpdateSwitchIcon();
             ApplyUiTheme(_timeMode == TimeMode.Daytime);
+            // 启动时把主题偏好同步给 WebUI（幂等）——否则上次写入失败会让两端主题长期不一致
+            SetWebUiTheme(_timeMode == TimeMode.Daytime);
         }
         catch (Exception ex)
         {
@@ -2701,36 +3490,56 @@ public partial class MainWindow : Window
         }
     }
 
-    private void UpdateSwitchIcon()
+    private void UpdateSwitchIcon(bool daytime)
     {
         // 胶囊轨道开关：图标贴在圆形滑钮上（轨道保持半透明底，不再被图标刷盖住）
-        var icon = _timeMode == TimeMode.Night ? _iconNight : _iconDay;
+        SwitchFace.Margin = _edition is null ? new Thickness(236, 0, 0, 0) : new Thickness(0);
+        ImageSource? icon = _edition is null
+            ? (daytime ? _iconDay : _iconNight)
+            : ThemedSwitchIcons.Get(_edition.Id, daytime);
+        NightSwitchKnob.Effect = new System.Windows.Media.Effects.DropShadowEffect
+        {
+            Color = ((SolidColorBrush)BrushOf(_edition is null ? "#8B5CF6" : _inks[4])).Color,
+            ShadowDepth = 0, BlurRadius = _edition is null ? 10 : 3, Opacity = _edition is null ? 0.6 : 0.35
+        };
+        NightOrDaytimeSwitch.ToolTip = daytime ? "切换到夜间模式" : "切换到日间模式";
+        System.Windows.Automation.AutomationProperties.SetName(NightOrDaytimeSwitch, (string)NightOrDaytimeSwitch.ToolTip);
+        NightOrDaytimeSwitch_Border.Background = BrushOf(_edition is null ? "#40000000" : _inks[3]);
+        NightOrDaytimeSwitch_Border.BorderBrush = BrushOf(_edition is null ? "#33FFFFFF" : _inks[4]);
         if (icon is not null)
             NightSwitchKnob.Background = new ImageBrush(icon) { Stretch = Stretch.Uniform };
 
-        // 滑钮滑动：夜间靠右(X=0, 基准 Margin 281)，白天靠左(X=-40 = 轨道86 - 滑钮40 - 两侧边距3×2)
-        if (NightSwitchKnob.RenderTransform is not TranslateTransform tt)
+        double target = daytime ? -40 : 0;
+        if (NightSwitchKnob.RenderTransform is not TranslateTransform translation)
         {
-            tt = new TranslateTransform(0, 0);
-            NightSwitchKnob.RenderTransform = tt;   // 首次按当前态直接定位，不播动画
-            tt.X = _timeMode == TimeMode.Night ? 0 : -40;
+            NightSwitchKnob.RenderTransform = new TranslateTransform(target, 0);
             return;
         }
-        double targetX = _timeMode == TimeMode.Night ? 0 : -40;
-        if (Math.Abs(tt.X - targetX) > 0.01)
-            tt.BeginAnimation(TranslateTransform.XProperty,
-                new DoubleAnimation(tt.X, targetX, TimeSpan.FromMilliseconds(270)) { EasingFunction = Motion.Fluent });
+        // A rapid reversal starts at the displayed position and always commits the new endpoint.
+        double from = translation.X;
+        if ((double)translation.GetAnimationBaseValue(TranslateTransform.XProperty) == target) return;
+        translation.BeginAnimation(TranslateTransform.XProperty, null);
+        translation.X = target;
+        if (SystemParameters.ClientAreaAnimation && Math.Abs(target - from) > 0.01)
+            translation.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(from, target, Motion.Normal)
+                { EasingFunction = Motion.Fluent, FillBehavior = FillBehavior.Stop });
     }
 
     // 白天黑夜渐变：两张背景图交叉淡化
     private void CrossfadeBackground(bool daytime)
     {
-        var dur = Motion.Ambient;          // F21 统一动效规范
-        var ease = Motion.Fluent;
-        BgNightLayer.BeginAnimation(OpacityProperty,
-            new DoubleAnimation(BgNightLayer.Opacity, daytime ? 0.0 : 1.0, dur) { EasingFunction = ease });
-        BgDayLayer.BeginAnimation(OpacityProperty,
-            new DoubleAnimation(BgDayLayer.Opacity, daytime ? 1.0 : 0.0, dur) { EasingFunction = ease });
+        FadeLayer(BgNightLayer, daytime ? 0 : 1);
+        FadeLayer(BgDayLayer, daytime ? 1 : 0);
+
+        static void FadeLayer(System.Windows.Controls.Image layer, double target)
+        {
+            double from = layer.Opacity;
+            layer.BeginAnimation(OpacityProperty, null);
+            layer.Opacity = target;
+            if (SystemParameters.ClientAreaAnimation && Math.Abs(from - target) > 0.001)
+                layer.BeginAnimation(OpacityProperty, new DoubleAnimation(from, target, Motion.Ambient)
+                    { EasingFunction = Motion.Fluent, FillBehavior = FillBehavior.Stop });
+        }
     }
 
     private void NightOrDaytimeSwitch_Click(object sender, RoutedEventArgs e)
@@ -2741,7 +3550,6 @@ public partial class MainWindow : Window
             _timeMode = daytime ? TimeMode.Daytime : TimeMode.Night;
             ApplyUiTheme(daytime);
             CrossfadeBackground(daytime);
-            UpdateSwitchIcon();
             SetWebUiTheme(daytime);
         }
         catch (Exception ex)
@@ -2818,6 +3626,14 @@ public partial class MainWindow : Window
                 g.GradientStops[1].Color = c1;
             }
         }
+        var previousEdition = _edition;
+        ApplyEdition(daytime);
+        if (previousEdition != _edition)
+        {
+            AnimateEditionPane(TerminalBorder);
+            AnimateEditionPane(DisplayBorder);
+        }
+        UpdateSwitchIcon(daytime);
         ApplyTitleBarTheme(daytime);
         // 设置持久化：夜间模式变化时落盘（含启动恢复时的一致性写回——值未变则不写）
         if (_settings.NightMode == daytime)
@@ -2898,6 +3714,7 @@ public partial class MainWindow : Window
     // 为所有按钮挂上点击/按压/hover 动效
     private void WireButtonEffects()
     {
+        RootGrid.AddHandler(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, new RoutedEventHandler(OnEditionClick), true);
         foreach (System.Windows.Controls.Button b in FindVisualChildren<System.Windows.Controls.Button>(RootGrid))
         {
             b.PreviewMouseLeftButtonDown += (_, _) => PlayClickEffect(b);
@@ -2928,6 +3745,7 @@ public partial class MainWindow : Window
     /// </summary>
     private static void ScaleButtonTo(System.Windows.Controls.Button b, double scale, int ms)
     {
+        if (!SystemParameters.ClientAreaAnimation || b.Parent is Canvas) return;
         try
         {
             b.RenderTransformOrigin = new System.Windows.Point(0.5, 0.5);
@@ -3036,6 +3854,7 @@ public partial class MainWindow : Window
     // 点击按钮：气泡波纹 + 缩放弹跳
     private void PlayClickEffect(System.Windows.Controls.Button b)
     {
+        if (_edition != null || !SystemParameters.ClientAreaAnimation) return;
         try
         {
             var pos = b.TransformToAncestor(RootGrid).Transform(new System.Windows.Point(b.ActualWidth / 2.0, b.ActualHeight / 2.0));
@@ -3098,6 +3917,8 @@ public partial class MainWindow : Window
         _sideButtons.Add(SideBtnFetch);
         _sideButtons.Add(SideBtnSkills);
         _sideButtons.Add(SideBtnFetchSkills);
+        _sideButtons.Add(SideBtnRecPlugins);   // 轮盘第 6 位：推荐插件多选安装
+        _sideButtons.Add(SideBtnRecSkills);    // 轮盘第 7 位：推荐技能多选安装
         SideBar.SizeChanged += (_, _) => LayoutSidebar();
         Dispatcher.BeginInvoke(new Action(LayoutSidebar), DispatcherPriority.Background);
         SetSideAngle(0.0);
@@ -3222,20 +4043,23 @@ public partial class MainWindow : Window
         double w = SideBarCanvas.ActualWidth > 0 ? SideBarCanvas.ActualWidth : 96;
         double h = SideBarCanvas.ActualHeight > 0 ? SideBarCanvas.ActualHeight : 500;
         double r = Math.Max(70.0, n * 30.0);            // radius per button count (reduced spacing)
+        bool horizontal = HorizontalSidebar;
+        double length = horizontal ? w : h;
+        if (horizontal) r = Math.Max(length / 2, n * 51.0);
         double cx = w / 2, cy = h / 2;
         const double bw = 92, bh = 40;
         for (int i = 0; i < n; i++)
         {
             double a = _sideAngle + i * (2 * Math.PI / n);
             a = ((a % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);   // 0..2π
-            double y = cy - r + (a / (2 * Math.PI)) * (2 * r);         // 竖直投影：a=π 正中，0/2π 贴顶/底（视野外）
-            double op = FadeOpacity(y, h);
+            double position = length / 2 - r + (a / (2 * Math.PI)) * (2 * r);         // 竖直投影：a=π 正中，0/2π 贴顶/底（视野外）
+            double op = FadeOpacity(position, length);
             // 美化 14：远近景深——离正中(a=π)越远按钮越小（1.06→0.76 连续映射）
             double d = Math.Abs(a - Math.PI) / Math.PI;                // 0=正中 1=视野外
             double scale = 1.06 - 0.3 * d * d;
             var b = _sideButtons[i];
-            Canvas.SetLeft(b, cx - bw / 2);
-            Canvas.SetTop(b, y - bh / 2);
+            Canvas.SetLeft(b, (horizontal ? position : cx) - bw / 2);
+            Canvas.SetTop(b, (horizontal ? cy : position) - bh / 2);
             b.Opacity = op;
             b.Visibility = op <= 0.01 ? Visibility.Hidden : Visibility.Visible;
             if (b.RenderTransform is not ScaleTransform st) { st = new ScaleTransform(); b.RenderTransform = st; }
@@ -3245,9 +4069,11 @@ public partial class MainWindow : Window
                 fx.Opacity = 0.9 * (1 - d);
         }
         // 美化 15：轨道线覆盖圆环竖直行程，定位珠标记正中焦点(y=cy)
-        Canvas.SetLeft(SideTrackLine, cx - 1);
-        Canvas.SetTop(SideTrackLine, Math.Max(0, cy - r));
-        SideTrackLine.Height = Math.Min(2 * r, h);
+        SideBarCanvas.ClipToBounds = horizontal;
+        SideTrackLine.Width = horizontal ? w : 2;
+        Canvas.SetLeft(SideTrackLine, horizontal ? 0 : cx - 1);
+        Canvas.SetTop(SideTrackLine, horizontal ? cy - 1 : Math.Max(0, cy - r));
+        SideTrackLine.Height = horizontal ? 2 : Math.Min(2 * r, h);
         Canvas.SetLeft(SideCenterBead, cx - 3);
         Canvas.SetTop(SideCenterBead, cy - 3);
     }

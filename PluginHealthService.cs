@@ -631,12 +631,13 @@ public static class PluginHealthService
 
             if (op == "^")
             {
-                // ^1.2.3 → >=1.2.3 <2.0.0；^0.2.3 → <0.3.0；^0.0.3 → <0.0.4；^0.0 → <0.1.0
+                // ^1.2.3 → >=1.2.3 <2.0.0；^0.2.3 → <0.3.0；^0.0.3 → <0.0.4；^0.0 → <0.1.0；^0 → <1.0.0（npm 语义）
                 var hi = new long[3];
                 if (lowNums[0] > 0) hi[0] = lowNums[0] + 1;
                 else if (lowNums[1] > 0) hi[1] = lowNums[1] + 1;
                 else if (p.Nums.Count >= 3) hi[2] = lowNums[2] + 1;
-                else hi[1] = 1;
+                else if (p.Nums.Count == 1) hi[0] = 1;   // ^0 → <1.0.0（不是 <0.1.0）
+                else hi[1] = 1;                          // ^0.0 → <0.1.0
                 list.Add(new Cmp(">=", low));
                 list.Add(new Cmp("<", new SemVer { Nums = hi }));
             }
@@ -718,9 +719,10 @@ public static class PluginHealthService
         return map;
     }
 
-    /// <summary>该条目是否可勾选处理：残留可清理；不兼容/损坏可尝试修复。</summary>
-    public static bool IsActionable(PluginHealth h) =>
-        h.Status is StatusOrphan or StatusIncompatible or StatusBroken;
+    /// <summary>该条目是否可勾选：所有条目都可勾选——已安装插件（含体检"正常"的：断链类 bug 体检查不出，
+    /// 也要能选去尝试修复）走「修复选中问题」；残留目录走「清理选中残留」（移入回收站）。
+    /// 注意：此处若排除残留，残留行连复选框都不会显示（XAML 按本属性显隐），清理入口即失效。</summary>
+    public static bool IsActionable(PluginHealth h) => true;
 
     /// <summary>
     /// 清理残留目录：移入系统回收站（可还原）。返回 null=成功，否则为错误消息。
@@ -759,8 +761,10 @@ public static class PluginHealthService
         string? dshVer = null;
         try { dshVer = paths.GetInstalledVersion(); } catch { }
 
-        if (item.Status == StatusIncompatible)
+        if (item.Status is StatusIncompatible or StatusExempted)
         {
+            // 已豁免的也允许再次修复：重授"插件版本×当前dsh版本"豁免（幂等，重复授予无害）
+            if (item.Status == StatusExempted) sb.AppendLine("（该插件此前已豁免，重新授予以确认/更新）");
             if (string.IsNullOrWhiteSpace(dshVer) || item.Installed is "未知" or "?")
             {
                 sb.AppendLine("无法修复：未检测到 dsh 版本或插件版本未知。可尝试重装。");
@@ -796,16 +800,330 @@ public static class PluginHealthService
             sb.AppendLine("重装 " + item.Name + " ...");
             var r2 = await RunDshCliAsync(paths, "plugin --profile web add \"" + item.Name + "\"", ct).ConfigureAwait(false);
             sb.AppendLine(r2.Code == 0 ? "重装完成 ✓" : "重装失败（exit " + r2.Code + "）: " + Tail(r2.Output));
+            // 先授的豁免绑的是旧已装版本；若重装装上了不同版本，门禁照样拦——对实际装上的版本补授一次
+            if (r2.Code == 0 && !string.IsNullOrWhiteSpace(dshVer))
+            {
+                string? nowVer = null;
+                try
+                {
+                    string pjFile = Path.Combine(paths.ProfileWeb, "node_modules", item.Name.Replace('/', Path.DirectorySeparatorChar), "package.json");
+                    if (File.Exists(pjFile))
+                    {
+                        using var doc = JsonDocument.Parse(File.ReadAllText(pjFile));
+                        nowVer = doc.RootElement.TryGetProperty("version", out var vEl) ? vEl.GetString() : null;
+                    }
+                }
+                catch { }
+                if (!string.IsNullOrWhiteSpace(nowVer) && nowVer != item.Installed
+                    && DshPluginService.IsSafeToken(item.Name + "@" + nowVer))
+                {
+                    await RunDshCliAsync(paths,
+                        "plugin --profile web allow-version \"" + item.Name + "@" + nowVer + "\" --dsh-version \"" + dshVer + "\" --accept-risk", ct).ConfigureAwait(false);
+                    sb.AppendLine("已对实际装上的 " + item.Name + "@" + nowVer + " 补授版本豁免。");
+                }
+            }
             return sb.ToString();
         }
 
-        sb.AppendLine("该状态（" + item.Status + "）无需修复。");
+        if (item.Status == StatusOrphan)
+        {
+            sb.AppendLine("残留目录请用「清理」，不适用修复。");
+            return sb.ToString();
+        }
+
+        // 体检无问题（正常/可更新/已禁用）也可尝试修复：构建产物断链类 bug（"装了但激活失败"）
+        // 体检查不出来——导入冒烟逼出真实报错，确诊才动，没事绝不修改。
+        sb.AppendLine();
+        sb.AppendLine(await TryFixBrokenImportAsync(paths, item, ct).ConfigureAwait(false));
+        return sb.ToString();
+    }
+
+    // ================================================================
+    // 尝试性修复：构建产物断链（分诊 → node 逼出真实报错 → 包内找现成产物 → 最小重定向+备份 → 复验/回滚）
+    // ================================================================
+
+    /// <summary>解析包入口：返回（声明值, 实际文件）。声明缺失→null；无声明且无 index → (null,null)。</summary>
+    private static (string? Declared, string? Resolved) ResolveEntry(string pkgJson, string pkgDir)
+    {
+        try
+        {
+            string? e = null;
+            using (var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(pkgJson)))
+            {
+                if (doc.RootElement.TryGetProperty("exports", out var ex))
+                {
+                    if (ex.ValueKind == System.Text.Json.JsonValueKind.String) e = ex.GetString();
+                    else if (ex.ValueKind == System.Text.Json.JsonValueKind.Object && ex.TryGetProperty(".", out var dot))
+                    {
+                        if (dot.ValueKind == System.Text.Json.JsonValueKind.String) e = dot.GetString();
+                        else if (dot.ValueKind == System.Text.Json.JsonValueKind.Object)
+                            foreach (var cond in new[] { "import", "default", "require", "node" })
+                                if (dot.TryGetProperty(cond, out var c) && c.ValueKind == System.Text.Json.JsonValueKind.String) { e = c.GetString(); break; }
+                    }
+                }
+                if (string.IsNullOrWhiteSpace(e) && doc.RootElement.TryGetProperty("main", out var main) && main.ValueKind == System.Text.Json.JsonValueKind.String && !string.IsNullOrWhiteSpace(main.GetString()))
+                    e = main.GetString();
+            }
+            if (!string.IsNullOrWhiteSpace(e))
+            {
+                string cand = Path.GetFullPath(Path.Combine(pkgDir, e!.Replace('/', Path.DirectorySeparatorChar)));
+                if (File.Exists(cand)) return (e, cand);
+                foreach (var ext in new[] { ".js", ".mjs", ".cjs" })
+                    if (File.Exists(cand + ext)) return (e, cand + ext);
+                return (e, null);   // 声明了但文件不存在 → 入口断链（Case B）
+            }
+            // 无声明：index 兜底
+            foreach (var idx in new[] { "index.js", "index.mjs", "index.cjs" })
+            {
+                string c = Path.Combine(pkgDir, idx);
+                if (File.Exists(c)) return (idx, c);
+            }
+            return (null, null);   // 无入口（纯类型包/散脚本包）→ 跳过
+        }
+        catch { return (null, null); }
+    }
+
+    /// <summary>node 导入冒烟：返回 (是否成功, 导出符号数/错误首行)。</summary>
+    private static async System.Threading.Tasks.Task<(bool Ok, string Detail)> ImportSmokeAsync(DshPaths paths, string entryAbs, CancellationToken ct)
+    {
+        // ct=None 时叠 60s 兜底：node 挂起（杀软注入扫描等）不该永久阻塞体检修复
+        CancellationTokenSource? timeoutCts = null;
+        if (!ct.CanBeCanceled) { timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); ct = timeoutCts.Token; }
+        string script = "const u=require('url').pathToFileURL(process.argv[1]).href;import(u).then(m=>{console.log('IMPORT_OK '+(m?Object.keys(m).length:0))}).catch(e=>{console.log('IMPORT_ERR '+(e.code||'UNKNOWN')+' :: '+String(e.message).split(String.fromCharCode(10))[0])})";
+        var psi = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = paths.Node,
+            Arguments = "-e \"" + script + "\" \"" + entryAbs + "\"",
+            WorkingDirectory = paths.ProfileWeb,
+            RedirectStandardOutput = true, RedirectStandardError = true,
+            UseShellExecute = false, CreateNoWindow = true,
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
+            StandardErrorEncoding = System.Text.Encoding.UTF8
+        };
+        try
+        {
+            using var p = System.Diagnostics.Process.Start(psi)!;
+            var so = p.StandardOutput.ReadToEndAsync(ct);
+            var se = p.StandardError.ReadToEndAsync(ct);
+            try { await p.WaitForExitAsync(ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { try { p.Kill(entireProcessTree: true); } catch { } throw; }
+            string outp = (await so.ConfigureAwait(false)) + (await se.ConfigureAwait(false));
+            foreach (var raw in outp.Split('\n'))
+            {
+                string t = raw.Trim();
+                if (t.StartsWith("IMPORT_OK ", StringComparison.Ordinal)) return (true, t.Substring(10).Trim());
+                if (t.StartsWith("IMPORT_ERR ", StringComparison.Ordinal)) return (false, t.Substring(11).Trim());
+            }
+            return (false, string.IsNullOrWhiteSpace(outp) ? "(无输出)" : outp.Trim());
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) { return (false, "冒烟执行失败: " + ex.Message); }
+        finally { timeoutCts?.Dispose(); }
+    }
+
+    /// <summary>从报错里取 '...' 引号内容（prefix 之后的第一个引号串）。</summary>
+    private static string? ExtractQuoted(string err, string prefix)
+    {
+        int i = err.IndexOf(prefix, StringComparison.Ordinal);
+        if (i < 0) return null;
+        i += prefix.Length;
+        int j = err.IndexOf('\'', i);
+        if (j < 0) return null;
+        return err.Substring(i, j - i);
+    }
+
+    /// <summary>包内找同名现成产物（.js/.mjs/.cjs，排除嵌套 node_modules；与缺失路径同目录者优先，其次浅目录）。</summary>
+    private static List<string> FindArtifactCandidates(string pkgDir, string missingAbs, string? importer)
+    {
+        string stem = Path.GetFileNameWithoutExtension(missingAbs);
+        string missingDir = Path.GetDirectoryName(missingAbs) ?? pkgDir;
+        var results = new List<(string Path, int Rank)>();
+        foreach (var f in Directory.EnumerateFiles(pkgDir, "*", SearchOption.AllDirectories))
+        {
+            string rel = Path.GetRelativePath(pkgDir, f);
+            if (rel.Contains("node_modules", StringComparison.OrdinalIgnoreCase)) continue;   // 排除嵌套依赖
+            if (Path.GetExtension(f) is not (".js" or ".mjs" or ".cjs")) continue;
+            if (!string.Equals(Path.GetFileNameWithoutExtension(f), stem, StringComparison.OrdinalIgnoreCase)) continue;
+            if (importer is not null && string.Equals(f, importer, StringComparison.OrdinalIgnoreCase)) continue;
+            int rank = string.Equals(Path.GetDirectoryName(f), missingDir, StringComparison.OrdinalIgnoreCase) ? 0
+                     : rel.Split(Path.DirectorySeparatorChar, '/').Length;   // 浅目录优先
+            results.Add((f, rank));
+        }
+        return results.OrderBy(x => x.Rank).ThenBy(x => x.Path, StringComparer.OrdinalIgnoreCase).Select(x => x.Path).ToList();
+    }
+
+    /// <summary>在引用文件里找断链说明符的字面量（spec 或 "./"+spec 两种写法）。</summary>
+    private static string? FindSpecifierLiteral(string importerPath, string missingAbs)
+    {
+        string dir = Path.GetDirectoryName(importerPath) ?? ".";
+        string spec = Path.GetRelativePath(dir, missingAbs).Replace('\\', '/');
+        string text = File.ReadAllText(importerPath);
+        foreach (var form in new[] { "./" + spec, spec })
+            if (text.Contains("\"" + form + "\"") || text.Contains("'" + form + "'")) return form;
+        return null;
+    }
+
+    /// <summary>计算从引用文件到候选产物的相对说明符（正斜杠，带 ./ 前缀）。</summary>
+    private static string RelativeSpec(string importerPath, string candidate)
+    {
+        string dir = Path.GetDirectoryName(importerPath) ?? ".";
+        string rel = Path.GetRelativePath(dir, candidate).Replace('\\', '/');
+        if (!rel.StartsWith(".")) rel = "./" + rel;
+        return rel;
+    }
+
+    private static string ReplaceSpecifier(string text, string oldSpec, string newSpec)
+    {
+        text = text.Replace("\"" + oldSpec + "\"", "\"" + newSpec + "\"");
+        text = text.Replace("'" + oldSpec + "'", "'" + newSpec + "'");
+        return text;
+    }
+
+    /// <summary>全量扫描包内产物仍解析不了的相对引用（只报告，不动）。返回一句话诊断。</summary>
+    private static string ScanRemainingBrokenRefs(string pkgDir)
+    {
+        try
+        {
+            var bad = new List<string>();
+            var re = new System.Text.RegularExpressions.Regex("(?:from\\s*|import\\s*\\(\\s*|require\\s*\\(\\s*)[\"'](.[^\"']+)[\"']");
+            foreach (var f in Directory.EnumerateFiles(pkgDir, "*", SearchOption.AllDirectories))
+            {
+                string rel = Path.GetRelativePath(pkgDir, f);
+                if (rel.Contains("node_modules", StringComparison.OrdinalIgnoreCase)) continue;
+                if (Path.GetExtension(f) is not (".js" or ".mjs" or ".cjs")) continue;
+                string dir = Path.GetDirectoryName(f) ?? pkgDir;
+                foreach (System.Text.RegularExpressions.Match m in re.Matches(File.ReadAllText(f)))
+                {
+                    string spec = m.Groups[1].Value;
+                    if (spec.Length < 2) continue;
+                    string base0 = Path.GetFullPath(Path.Combine(dir, spec.Replace('/', Path.DirectorySeparatorChar)));
+                    if (File.Exists(base0)) continue;
+                    bool ok = false;
+                    foreach (var ext in new[] { ".js", ".mjs", ".cjs", ".json", ".node" })
+                        if (File.Exists(base0 + ext)) { ok = true; break; }
+                    if (!ok)
+                        foreach (var idx in new[] { "index.js", "index.mjs", "index.cjs" })
+                            if (File.Exists(Path.Combine(base0, idx))) { ok = true; break; }
+                    if (!ok) bad.Add(Path.GetFileName(f) + " → " + spec);
+                }
+            }
+            if (bad.Count == 0) return "全量扫描: 包内其余相对引用均可解析 ✓";
+            return "全量扫描: 包内仍有 " + bad.Count + " 处相对引用无法解析（首处: " + bad[0] + "）——可能还有别的断链，建议一并处理。";
+        }
+        catch { return "全量扫描: 执行失败（不影响本次修复）。"; }
+    }
+
+    /// <summary>
+    /// 尝试性修复构建产物断链：
+    /// ① node 单独 import 入口逼出真实报错（导入正常 → 确认没事，不做任何修改）；
+    /// ② 分诊只认『Cannot find module』类（缺依赖包/语法错/门禁类不动）；
+    /// ③ 包内找同名现成产物 → 最小重定向 import 说明符（改前备份到包外，失败自动回滚）；
+    /// ④ 复验：入口导入成功 + 导出符号数；顺带全量扫描报告剩余断链。
+    /// </summary>
+    private static async System.Threading.Tasks.Task<string> TryFixBrokenImportAsync(DshPaths paths, PluginHealth item, CancellationToken ct)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("【尝试性修复：构建产物断链】" + item.Name);
+        string rel = item.Name.Replace('/', Path.DirectorySeparatorChar);
+        string pkgDir = Path.Combine(paths.ProfileWeb, "node_modules", rel);
+        string pkgJson = Path.Combine(pkgDir, "package.json");
+        if (!File.Exists(pkgJson)) { sb.AppendLine("× 找不到 package.json，无法诊断。"); return sb.ToString(); }
+
+        var (declared, entry) = ResolveEntry(pkgJson, pkgDir);
+        if (entry is null && declared is null) { sb.AppendLine("· 包无 main/exports 入口（纯类型包或散脚本包），无需导入冒烟，未做任何修改。"); return sb.ToString(); }
+
+        // ---- Case B: 声明了入口但文件不存在（产物被放错了目录）----
+        if (entry is null && declared is not null)
+        {
+            sb.AppendLine("入口声明: " + declared + "（文件不存在）");
+            string missingEntry = Path.GetFullPath(Path.Combine(pkgDir, declared.Replace('/', Path.DirectorySeparatorChar)));
+            var cands = FindArtifactCandidates(pkgDir, missingEntry, null);
+            if (cands.Count == 0) { sb.AppendLine("× 包内没有同名产物，本地修不了（等上游）。"); return sb.ToString(); }
+            string best = cands[0];
+            string newMain = Path.GetRelativePath(pkgDir, best).Replace('\\', '/');
+            sb.AppendLine("找到产物: " + newMain);
+            try
+            {
+                string backupDir = Path.Combine(paths.Home, "launcher-patch-backups", item.Name.Replace('/', '_'));
+                Directory.CreateDirectory(backupDir);
+                string backup = Path.Combine(backupDir, DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff") + "_package.json");
+                File.Copy(pkgJson, backup, overwrite: true);
+                string json = File.ReadAllText(pkgJson);
+                string patched = json.Replace("\"" + declared + "\"", "\"" + newMain + "\"");
+                if (patched == json) { sb.AppendLine("× 无法定位入口声明值，中止（未修改）。"); return sb.ToString(); }
+                File.WriteAllText(pkgJson, patched);
+                var (ok2, d2) = await ImportSmokeAsync(paths, best, ct).ConfigureAwait(false);
+                if (ok2) { sb.AppendLine("✓ 已把入口重定向到现成产物（原 package.json 备份: " + backup + "），导入正常，导出 " + d2 + " 个符号。"); sb.AppendLine(ScanRemainingBrokenRefs(pkgDir)); }
+                else { File.Copy(backup, pkgJson, overwrite: true); sb.AppendLine("× 重定向后导入仍失败（" + d2 + "），已回滚。"); }
+            }
+            catch (Exception ex) { sb.AppendLine("× Case B 修复异常: " + ex.Message); }
+            return sb.ToString();
+        }
+
+        // ---- Case A: 入口存在，导入冒烟逼出真实报错 ----
+        sb.AppendLine("入口: " + declared + "（导出冒烟…）");
+        var (ok, detail) = await ImportSmokeAsync(paths, entry!, ct).ConfigureAwait(false);
+        if (ok) { sb.AppendLine("✓ 模块导入正常（导出 " + detail + " 个符号）——没有断链问题，未做任何修改。"); return sb.ToString(); }
+        sb.AppendLine("导入报错: " + detail);
+
+        // 分诊：只处理『Cannot find module』断链类
+        if (!detail.Contains("Cannot find module", StringComparison.Ordinal))
+        { sb.AppendLine("· 分诊不符（非模块缺失类，如语法错/门禁/依赖版本），不做修改，避免误修。"); return sb.ToString(); }
+
+        string? missing = ExtractQuoted(detail, "Cannot find module '");
+        if (missing is null) { sb.AppendLine("× 无法解析缺失模块路径，中止。"); return sb.ToString(); }
+        if (!Path.GetFullPath(missing).StartsWith(Path.GetFullPath(pkgDir) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        { sb.AppendLine("· 缺的是外部依赖包（" + missing + "），非产物断链，请用重装/装依赖处理。"); return sb.ToString(); }
+
+        string? importer = ExtractQuoted(detail, "imported from '");
+        if (importer is null || !File.Exists(importer)) importer = entry;   // CJS 无 imported from → 从入口找
+        sb.AppendLine("断链: " + Path.GetFileName(missing) + "  ←  " + Path.GetFileName(importer));
+
+        // 在引用文件里定位断链说明符
+        string? brokenSpec = FindSpecifierLiteral(importer, missing);
+        if (brokenSpec is null) { sb.AppendLine("× 引用文件里找不到该断链的说明符字面量，中止（未修改）。"); return sb.ToString(); }
+
+        // 包内找现成产物
+        var candidates = FindArtifactCandidates(pkgDir, missing, importer);
+        if (candidates.Count == 0) { sb.AppendLine("× 包内没有同名编译产物，本地修不了（只能等上游）。"); return sb.ToString(); }
+        sb.AppendLine("候选产物 " + candidates.Count + " 个，逐个尝试（导入验证不过自动回滚）…");
+
+        // 备份（包外）
+        string original = File.ReadAllText(importer);
+        string backupDir2 = Path.Combine(paths.Home, "launcher-patch-backups", item.Name.Replace('/', '_'));
+        Directory.CreateDirectory(backupDir2);
+        string backup2 = Path.Combine(backupDir2, DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff") + "_" + Path.GetFileName(importer));
+        File.WriteAllText(backup2, original);
+        sb.AppendLine("已备份原文件(包外): " + backup2);
+
+        foreach (var cand in candidates)
+        {
+            string newSpec = RelativeSpec(importer, cand);
+            if (newSpec == brokenSpec) continue;
+            sb.AppendLine("尝试: " + brokenSpec + " → " + newSpec);
+            File.WriteAllText(importer, ReplaceSpecifier(original, brokenSpec, newSpec));
+            var (ok2, d2) = await ImportSmokeAsync(paths, entry!, ct).ConfigureAwait(false);
+            if (ok2)
+            {
+                sb.AppendLine("✓ 修复成功（导入正常，导出 " + d2 + " 个符号，依赖链封闭）");
+                sb.AppendLine(ScanRemainingBrokenRefs(pkgDir));
+                sb.AppendLine("注: 重装/升级插件会覆盖本补丁，升级后请重跑检查。");
+                return sb.ToString();
+            }
+            sb.AppendLine("  仍失败: " + d2);
+            File.WriteAllText(importer, original);   // 回滚，试下一个
+        }
+        File.WriteAllText(importer, original);
+        sb.AppendLine("× 所有候选都未通过验证，已恢复原始文件（无有效修改）。");
         return sb.ToString();
     }
 
     /// <summary>跑一条 dsh CLI 子命令并捕获输出（体检修复专用；不经过主窗进度条）。</summary>
     private static async System.Threading.Tasks.Task<(int Code, string Output)> RunDshCliAsync(DshPaths paths, string args, CancellationToken ct)
     {
+        // ct=None 时叠 120s 兜底（dsh CLI 可能联网）：node 挂起不该永久阻塞体检修复
+        CancellationTokenSource? timeoutCts = null;
+        if (!ct.CanBeCanceled) { timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(120)); ct = timeoutCts.Token; }
         var psi = new System.Diagnostics.ProcessStartInfo
         {
             FileName = paths.Node,
@@ -818,13 +1136,17 @@ public static class PluginHealthService
             StandardOutputEncoding = System.Text.Encoding.UTF8,
             StandardErrorEncoding = System.Text.Encoding.UTF8
         };
-        using var p = System.Diagnostics.Process.Start(psi)!;
-        var so = p.StandardOutput.ReadToEndAsync(ct);
-        var se = p.StandardError.ReadToEndAsync(ct);
-        try { await p.WaitForExitAsync(ct).ConfigureAwait(false); }
-        catch (OperationCanceledException) { try { p.Kill(entireProcessTree: true); } catch { } throw; }
-        int code; try { code = p.ExitCode; } catch { code = -1; }
-        return (code, (await so.ConfigureAwait(false)) + (await se.ConfigureAwait(false)));
+        try
+        {
+            using var p = System.Diagnostics.Process.Start(psi)!;
+            var so = p.StandardOutput.ReadToEndAsync(ct);
+            var se = p.StandardError.ReadToEndAsync(ct);
+            try { await p.WaitForExitAsync(ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { try { p.Kill(entireProcessTree: true); } catch { } throw; }
+            int code; try { code = p.ExitCode; } catch { code = -1; }
+            return (code, (await so.ConfigureAwait(false)) + (await se.ConfigureAwait(false)));
+        }
+        finally { timeoutCts?.Dispose(); }
     }
 
     private static string Tail(string s)

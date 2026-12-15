@@ -1,0 +1,25 @@
+// Integration test against an extracted DSH runtime. Use a throwaway DSH_HOME.
+import assert from 'node:assert/strict';
+import {mkdtempSync, mkdirSync, writeFileSync, readFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {pathToFileURL} from 'node:url';
+const root=resolve(process.argv[2]);
+const home=mkdtempSync(join(tmpdir(),'launcher-schema-'));
+const profile=join(home,'profiles','web');
+mkdirSync(profile,{recursive:true});
+const patch=join(profile,'cordis.patch.yml');
+const input='# keep comment\r\n- id: agent-loop\r\n  config:\r\n    agents: []\r\n    maxParallelToolCalls: 60\r\n- id: other\r\n  config: {agents: []}\r\n';
+writeFileSync(patch,input);
+const {AgentLoop}=await import(pathToFileURL(join(root,'node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js')));
+const check=x=>AgentLoop.Config['~standard'].validate(x);
+assert.ok(check({agents:[],maxParallelToolCalls:60}).issues);
+const run=()=>spawnSync(process.execPath,[resolve('launcher-preflight.mjs'),root,'profile'],{env:{...process.env,DSH_HOME:home},encoding:'utf8'});
+let r=run(); assert.equal(r.status,0,r.stderr);
+assert.equal(readFileSync(patch,'utf8'),input.replace('    agents: []\r\n',''));
+assert.equal(readFileSync(patch+'.before-agent-loop-migration','utf8'),input);
+assert.ok(!check({maxParallelToolCalls:60}).issues);
+r=run();assert.equal(r.status,0,r.stderr);
+writeFileSync(patch,input.replace('agents: []','agents: [{id: personal}]'));r=run();assert.notEqual(r.status,0);assert.match(readFileSync(patch,'utf8'),/personal/);
+console.log('PASS RC1 schema, scoped edit, CRLF, backup, repeat run and nonempty declaration protection');

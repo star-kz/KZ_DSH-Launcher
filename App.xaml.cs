@@ -22,16 +22,22 @@ public partial class App : System.Windows.Application
     {
         try
         {
-            var self = Process.GetCurrentProcess();
+            using var self = Process.GetCurrentProcess();
             string myExe = self.MainModule?.FileName ?? "";
+            // 必须遍历全部实例：异版并存是本功能允许的场景，只查第一个会把
+            // "先碰到异版实例" 误判成并存，导致两个同版实例同时写设置/日志/patch 文件
             foreach (var p in Process.GetProcessesByName("DSH-Launcher"))
             {
-                if (p.Id == self.Id) continue;
-                string? path = null;
-                try { path = p.MainModule?.FileName; } catch { }
-                if (string.IsNullOrEmpty(path)) continue;
-                return OtherIsSameVersion(path, myExe);
+                using (p)
+                {
+                    if (p.Id == self.Id) continue;
+                    string? path = null;
+                    try { path = p.MainModule?.FileName; } catch { }
+                    if (string.IsNullOrEmpty(path)) continue;
+                    if (OtherIsSameVersion(path, myExe)) return true;   // 任何一个同版即走唤出+退出
+                }
             }
+            return false;   // 所有其它实例都是异版 → 并存
         }
         catch { }
         return true;
@@ -48,9 +54,10 @@ public partial class App : System.Windows.Application
             if (dir is null) return true;
             string dll = Path.Combine(dir, "DSH-Launcher.dll");
             if (!File.Exists(dll)) return true;
-            // AppVersion.Version 以 UTF-16 用户字符串编译进 DLL
+            // AppVersion.Version 以 UTF-16 用户字符串编译进 DLL；
+            // 版本形态含 v0.2.4 / v0.3.0 rc1 / v0.3.0-rc.1（预发布号可带点数字段，连字符或空格分隔）
             string text = System.Text.Encoding.Unicode.GetString(File.ReadAllBytes(dll));
-            var matches = System.Text.RegularExpressions.Regex.Matches(text, @"v\d+\.\d+\.\d+(?:\s+(?:alpha|beta|rc))?");
+            var matches = System.Text.RegularExpressions.Regex.Matches(text, @"v\d+\.\d+\.\d+(?:[-\s](?:alpha|beta|rc)(?:\.\d+)?)?");
             bool any = false;
             foreach (System.Text.RegularExpressions.Match m in matches)
             {
@@ -65,6 +72,11 @@ public partial class App : System.Windows.Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        if (e.Args is ["--apply-launcher-update", var tag, var pid] && int.TryParse(pid, out var oldPid))
+        {
+            Shutdown(LauncherUpdateWorker.Apply(AppContext.BaseDirectory, tag, oldPid));
+            return;
+        }
         _singleInstanceMutex = new Mutex(true, SingleInstanceMutexName, out bool createdNew);
         if (!createdNew)
         {
@@ -109,6 +121,13 @@ public partial class App : System.Windows.Application
             Task.Delay(700).ContinueWith(_ =>
                 splash.Dispatcher.BeginInvoke(new Action(splash.FadeOutAndClose)));
         };
+        if (e.Args is ["--launcher-updated", var expected, var nonce] && expected == AppVersion.Version && Guid.TryParseExact(nonce, "N", out _))
+        {
+            main.ContentRendered += (_, _) => {
+                try { using var ready = EventWaitHandle.OpenExisting(LauncherUpdateWorker.EventName(nonce)); ready.Set(); }
+                catch (WaitHandleCannotBeOpenedException) { }
+            };
+        }
         main.Show();
     }
 

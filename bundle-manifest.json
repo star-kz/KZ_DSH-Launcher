@@ -1,0 +1,60 @@
+{
+  "_comment": "一键打包附带内容清单：Pack-DSH.ps1 读取本文件。plugins 条目两种形态：纯字符串 = 插件名（安装源从本机 profile 的 dependencies 取）；对象 { name, spec } = 显式安装源（npm 精确版本号 / github:owner/repo）。spec 钉版原则：npm 有正式版时钉与当前 DSH 兼容且已审核的版本；npm 404 或 npm 名称为其他项目保留桩包时保留 github 源。skillGroups = 技能分组；Pack-DSH 优先从项目 preinstall/skills 收集，回退到全局 ~/.dsh/skills，声明技能在两处均缺失时中止打包。",
+  "_sources": "版本核对日期 2026-11-05：better-sidebar 0.30.0 需要 DSH 0.2.2-rc.1，server-deck 0.5.0 需要 DSH 0.2.1-rc.5，故当前分别钉 0.28.2 / 0.4.1；dsh-files npm 0.0.1 是其他 owner 的保留名桩包，真实包位于 taxueseek/dsh-files；eac-design-world npm 0.5.0 已正式发布；vision-control / effort-switcher / md-export / code-nav 在 npm 不存在；billion-context 0.1.212 与当前审核通过的 live profile 一致。",
+  "plugins": [
+    "@k-launcher/dsh-auto-continue",
+    "@k-launcher/dsh-launcher-adapter",
+    "@k-launcher/dsh-subagent-model-switcher",
+    { "name": "@k-launcher/dsh-vision-control", "spec": "github:star-kz/dsh-vision-control" },
+    { "name": "@liustack/modlens", "spec": "3.27.2" },
+    { "name": "billion-context", "spec": "0.1.212" },
+    { "name": "dsh-better-display", "spec": "0.3.12" },
+    { "name": "dsh-better-sidebar", "spec": "0.28.2" },
+    { "name": "dsh-drawai", "spec": "0.3.4" },
+    { "name": "dsh-effort-switcher", "spec": "github:487666123/dsh-effort-switcher" },
+    { "name": "dsh-ego-browser", "spec": "0.9.9" },
+    { "name": "dsh-files", "spec": "github:taxueseek/dsh-files" },
+    { "name": "dsh-free-search", "spec": "0.9.31" },
+    { "name": "dsh-md-export", "spec": "github:AnakinCao/dsh-md-export" },
+    { "name": "dsh-sidebar-qa", "spec": "1.2.2" },
+    { "name": "dsh-video-storyboard", "spec": "0.6.7" },
+    { "name": "dsh-code-nav", "spec": "github:AnakinCao/dsh-code-nav" },
+    { "name": "dsh-github-workbench", "spec": "0.3.0" },
+    { "name": "dsh-server-deck", "spec": "0.4.1" },
+    { "name": "eac-design-world", "spec": "0.5.0" }
+  ],
+  "skillGroups": {
+    "画图": [
+      "baoyu-image-gen",
+      "baoyu-cover-image",
+      "baoyu-xhs-images",
+      "baoyu-infographic",
+      "baoyu-comic",
+      "baoyu-article-illustrator",
+      "baoyu-diagram",
+      "baoyu-slide-deck",
+      "banner-design",
+      "baoyu-danger-gemini-web"
+    ],
+    "浏览器使用": [
+      "agent-browser"
+    ],
+    "视频制作": [
+      "remotion-best-practices",
+      "remotion-captions",
+      "remotion-create",
+      "remotion-docs",
+      "remotion-interactivity",
+      "remotion-maps",
+      "remotion-markup",
+      "remotion-multimedia",
+      "remotion-render",
+      "remotion-saas",
+      "remotion-studio",
+      "remotion-upgrade"
+    ],
+    "视觉与桌面控制": [
+      "dsh-vision-control"
+    ]
+  }
+}

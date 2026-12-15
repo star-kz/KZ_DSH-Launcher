@@ -1,0 +1,24 @@
+{
+  "name": "@k-launcher/dsh-launcher-adapter",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "dsh启动器适配器：把权威的会话状态信号（工作/完成/错误）写给 K_launcher 启动器",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg"
+  ],
+  "icon": "./icon.svg",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

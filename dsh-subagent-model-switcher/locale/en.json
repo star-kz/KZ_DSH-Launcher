@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Subagent Model Switcher",
+    "description": "Adds the model + reasoning-effort picker to subagent session composers, same capability as root sessions."
+  }
+}

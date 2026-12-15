@@ -1,0 +1,7 @@
+- insert:
+    - id: dsh-auto-continue
+      name: '@k-launcher/dsh-auto-continue'
+      config:
+        defaultEnabled: true
+        maxAutoContinues: 3
+        autoDelayMs: 1200

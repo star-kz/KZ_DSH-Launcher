@@ -1,0 +1,16 @@
+{
+  "name": "@k-launcher/dsh-auto-continue",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Retry button on terminal turn errors plus an opt-out auto-CONTINUE checkbox under the composer.",
+  "exports": { ".": "./index.js", "./client": "./client.js" },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+    }
+  }
+}

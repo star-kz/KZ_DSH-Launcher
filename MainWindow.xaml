@@ -94,13 +94,14 @@
                 </Grid.RowDefinitions>
 
                 <!-- 主区域：左侧 终端，右侧 显示屏（版本/插件）+ 侧边栏 -->
-                <Grid Grid.Row="0" Margin="16">
+                <Grid x:Name="WorkArea" Grid.Row="0" Margin="16">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="2*"/>
                         <ColumnDefinition Width="1*"/>
                         <ColumnDefinition Width="104"/>
                     </Grid.ColumnDefinitions>
-                    <!-- 左侧 终端（圆角 12 + 顶部 1px 高光） -->
+                    <Canvas x:Name="EditionLayer" Grid.ColumnSpan="3" Visibility="Collapsed"/>
+                    <Button x:Name="AppearanceButton" Grid.ColumnSpan="3" Content="外观设置" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,6,2,0" Width="94" Height="34" Panel.ZIndex="5" Style="{StaticResource PrimaryButton}" Background="{DynamicResource PanelBgBrush}" Foreground="{DynamicResource ListFgBrush}" Click="Appearance_Click"/>                    <!-- 左侧 终端（圆角 12 + 顶部 1px 高光） -->
                     <Border x:Name="TerminalBorder" Grid.Column="0" Margin="0,0,8,0" Background="{DynamicResource PanelBgBrush}" BorderBrush="{DynamicResource PanelStrokeBrush}" BorderThickness="1" CornerRadius="12">
                         <Grid>
                             <Grid Margin="0,9,0,0">
@@ -140,35 +141,36 @@
                     </Border>
                     <!-- 昼夜切换（胶囊轨道：52x32；透明热区按钮盖最上层；代码会把 NightOrDaytimeSwitch_Border.Background 设成图标刷，可盖住轨道底） -->
 
-                    <Grid Grid.Column="1" Grid.Row="0" Margin="16,10,16,620">
-                        <Border x:Name="NightOrDaytimeSwitch_Border" Width="83" Height="48" CornerRadius="16"
-                                Background="#40000000" BorderBrush="#33FFFFFF" BorderThickness="1"
-                                Opacity="1" IsHitTestVisible="False"
-                                HorizontalAlignment="Left" VerticalAlignment="Center" Margin="238,0,0,0"/>
-                        <!-- 圆形滑钮：白→主题紫渐变 + 主题紫光晕；初始靠右=夜间位置（lead 后续写滑动代码） -->
-                        <Border x:Name="NightSwitchKnob" Width="40" Height="40" CornerRadius="16,16,16,16"
-                                IsHitTestVisible="False"
-                                HorizontalAlignment="Left" VerticalAlignment="Center" Margin="278,0,0,0">
-                            <Border.Background>
-                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                    <GradientStop Color="#FFFFFFFF" Offset="0"/>
-                                    <GradientStop Color="#FF8B5CF6" Offset="1"/>
-                                </LinearGradientBrush>
-                            </Border.Background>
-                            <Border.Effect>
-                                <DropShadowEffect Color="#8B5CF6" BlurRadius="10" ShadowDepth="0" Opacity="0.6"/>
-                            </Border.Effect>
-                        </Border>
-                        <Border x:Name="NightOrDaytimeSwitch_Border2" Width="86" Height="48" CornerRadius="16"
-                                Background="#1AFFFFFF" Opacity="0" IsHitTestVisible="False"
-                                HorizontalAlignment="Left" VerticalAlignment="Center" Margin="236,0,0,0"/>
-                        <Button x:Name="NightOrDaytimeSwitch" Margin="237,0,0,0" Opacity="0"
-                                HorizontalAlignment="Left" VerticalAlignment="Center"
-                                Click="NightOrDaytimeSwitch_Click"
-                                MouseEnter="NightOrDaytimeSwitch_MouseEnter"
-                                MouseLeave="NightOrDaytimeSwitch_MouseLeave"
-                                Cursor="Hand" BorderThickness="0" FontSize="14" Width="86" Height="48" Background="Transparent"/>
-
+                    <Grid x:Name="OriginalSwitch" Grid.Column="1" Grid.Row="0" Margin="16,10,16,620">
+                        <Grid x:Name="SwitchFace" Width="86" Height="48" Margin="236,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center">
+                            <Border x:Name="NightOrDaytimeSwitch_Border" Width="83" Height="48" CornerRadius="16"
+                                    Background="#40000000" BorderBrush="#33FFFFFF" BorderThickness="1"
+                                    Opacity="1" IsHitTestVisible="False"
+                                    HorizontalAlignment="Left" VerticalAlignment="Center" Margin="2,0,0,0"/>
+                            <!-- 圆形滑钮：白→主题紫渐变 + 主题紫光晕；初始靠右=夜间位置（lead 后续写滑动代码） -->
+                            <Border x:Name="NightSwitchKnob" Width="40" Height="40" CornerRadius="16,16,16,16"
+                                    IsHitTestVisible="False"
+                                    HorizontalAlignment="Left" VerticalAlignment="Center" Margin="42,0,0,0">
+                                <Border.Background>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="#FFFFFFFF" Offset="0"/>
+                                        <GradientStop Color="#FF8B5CF6" Offset="1"/>
+                                    </LinearGradientBrush>
+                                </Border.Background>
+                                <Border.Effect>
+                                    <DropShadowEffect Color="#8B5CF6" BlurRadius="10" ShadowDepth="0" Opacity="0.6"/>
+                                </Border.Effect>
+                            </Border>
+                            <Border x:Name="NightOrDaytimeSwitch_Border2" Width="86" Height="48" CornerRadius="16"
+                                    Background="#1AFFFFFF" Opacity="0" IsHitTestVisible="False"
+                                    HorizontalAlignment="Left" VerticalAlignment="Center" Margin="0"/>
+                            <Button x:Name="NightOrDaytimeSwitch" Margin="0" AutomationProperties.Name="切换昼夜模式" Opacity="0"
+                                    HorizontalAlignment="Left" VerticalAlignment="Center"
+                                    Click="NightOrDaytimeSwitch_Click"
+                                    MouseEnter="NightOrDaytimeSwitch_MouseEnter"
+                                    MouseLeave="NightOrDaytimeSwitch_MouseLeave"
+                                    Cursor="Hand" BorderThickness="0" FontSize="14" Width="86" Height="48" Background="Transparent"/>
+                        </Grid>
                     </Grid>
                     <!-- 显示屏：版本 / 插件列表（圆角 12 + 顶部 1px 高光） -->
                     <Border x:Name="DisplayBorder" Background="{DynamicResource PanelBgBrush}" BorderBrush="{DynamicResource PanelStrokeBrush}" BorderThickness="1" CornerRadius="12" Margin="709,78,8,0" Grid.ColumnSpan="2">
@@ -449,6 +451,14 @@
                                         Style="{StaticResource PrimaryButton}" ToolTip="获取技能"
                                          Width="92" Height="40" FontSize="12" BorderThickness="0"
                                          Background="#5F333333" Foreground="White"/>
+                                <Button x:Name="SideBtnRecPlugins" Content="推荐插件" Click="SideBtnRecPlugins_Click"
+                                        Style="{StaticResource PrimaryButton}" ToolTip="安装包推荐插件（多选安装）"
+                                         Width="92" Height="40" FontSize="12" BorderThickness="0"
+                                         Background="#5F333333" Foreground="White"/>
+                                <Button x:Name="SideBtnRecSkills" Content="推荐技能" Click="SideBtnRecSkills_Click"
+                                        Style="{StaticResource PrimaryButton}" ToolTip="安装包推荐技能（多选安装）"
+                                         Width="92" Height="40" FontSize="12" BorderThickness="0"
+                                         Background="#5F333333" Foreground="White"/>
                             </Canvas>
                             <!-- 面板顶部 1px 高光 -->
                             <Border Height="1" VerticalAlignment="Top" Margin="1,1,1,0" CornerRadius="12,12,0,0"
@@ -480,6 +490,10 @@
                                 Style="{StaticResource PrimaryButton}"
                                   Visibility="Collapsed" IsEnabled="False" Click="DeletePluginButton_Click"
                                   Background="#F87171" Foreground="White" BorderThickness="0" FontSize="14"/>
+                        <Button x:Name="ReinstallButton" Content="重装" Width="70" Height="36" Margin="0,0,10,0"
+                                Style="{StaticResource PrimaryButton}" ToolTip="卸载当前版本并重新下载同一版本"
+                                  IsEnabled="False" Click="ReinstallButton_Click"
+                                  Background="#F59E0B" Foreground="White" BorderThickness="0" FontSize="14"/>
                         <Button x:Name="UpdateButton" Content="更新" Width="110" Height="36" Margin="0,0,10,0"
                                 Style="{StaticResource PrimaryButton}"
                                   IsEnabled="False" Click="UpdateButton_Click"

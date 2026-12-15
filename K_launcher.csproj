@@ -2,9 +2,12 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
+    <Version>3.0.0</Version>
     <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- 主项目不得通配 tests/obj 生成的重复程序集特性。 -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);tests/**</DefaultItemExcludes>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>DSH-Launcher</AssemblyName>
@@ -17,20 +20,32 @@
     <None Remove="CurrentDaytime.png" />
     <Content Include="migrate-sessions.mjs" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="dsh-compat-patch.mjs" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="texture\*.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="session-states.mjs" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="repair-dsh-install.ps1" CopyToOutputDirectory="PreserveNewest" />
+    <LauncherScripts Include="launcher-preflight.mjs;launcher-node.ps1;launcher-prepare.ps1;update-dsh.ps1;start-dsh-webui.ps1" />
+    <Content Include="@(LauncherScripts)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="bundle-manifest.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="texture\**" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="contrib\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
     <!-- 注意: 根目录 CurrentDaytime.png 不嵌入资源——代码从 texture\ 目录按文件加载(昼夜切换走文件系统)，嵌入是死资源 -->
     <Resource Include="DSH_ICO.ico" />
+    <Resource Include="artwork/*.png" />
+    <EmbeddedResource Include="release-tools/release-public.xml" LogicalName="Launcher.ReleaseKey" />
   </ItemGroup>
 
-  <!-- 构建后自动把启动器产物同步到 DSH 打包根目录，随后即可运行其内的 打包安装包.bat 生成安装包。 -->
+  <!-- 构建后自动把启动器产物同步到 DSH 打包根目录，随后即可运行其内的 打包安装包.bat 生成安装包。
+       两个目标根都可用 /p:DshGuiDir= /p:DshDevDir= 覆盖；目录不存在时告警并跳过，
+       绝不在别的机器上静默创建出一个只有半个运行时的假 DSH 根目录。 -->
   <Target Name="DeployToDshGui" AfterTargets="Build">
     <PropertyGroup>
-      <DshGuiDir>D:\AI_Workplace\DeepSeek Harness GUI</DshGuiDir>
+      <DshGuiDir Condition="'$(DshGuiDir)' == ''">D:\AI_Workplace\DeepSeek Harness GUI</DshGuiDir>
+      <!-- 日常使用中的第二份部署（E 盘开发签出根，旧进程占用时跳过并在日志提示） -->
+      <DshDevDir Condition="'$(DshDevDir)' == ''">E:\DeepSeek Harness GUI</DshDevDir>
     </PropertyGroup>
+    <Warning Condition="!Exists('$(DshGuiDir)')" Text="[K_launcher] 打包根目录不存在，跳过同步: $(DshGuiDir)（可用 /p:DshGuiDir= 指定）" />
     <ItemGroup>
       <DshLauncherOutput Include="$(OutputPath)DSH-Launcher.exe" />
       <DshLauncherOutput Include="$(OutputPath)DSH-Launcher.dll" />
@@ -38,21 +53,54 @@
       <DshLauncherOutput Include="$(OutputPath)DSH-Launcher.runtimeconfig.json" />
       <DshLauncherOutput Include="$(OutputPath)DSH-Launcher.pdb" />
     </ItemGroup>
-    <Message Importance="high" Text="[K_launcher] 正在同步启动器产物到 $(DshGuiDir) ..." />
-    <Copy SourceFiles="@(DshLauncherOutput)" DestinationFolder="$(DshGuiDir)" SkipUnchangedFiles="false" />
-    <Copy SourceFiles="$(MSBuildProjectDirectory)\DSH_ICO.ico" DestinationFolder="$(DshGuiDir)" SkipUnchangedFiles="true" />
-    <Copy SourceFiles="$(MSBuildProjectDirectory)\migrate-sessions.mjs" DestinationFolder="$(DshGuiDir)" SkipUnchangedFiles="true" />
-    <Copy SourceFiles="$(MSBuildProjectDirectory)\dsh-compat-patch.mjs" DestinationFolder="$(DshGuiDir)" SkipUnchangedFiles="true" />
-    <ItemGroup>
+    <Message Importance="high" Condition="Exists('$(DshGuiDir)')" Text="[K_launcher] 正在同步启动器产物到 $(DshGuiDir) ..." />
+    <Copy Condition="Exists('$(DshGuiDir)')" SourceFiles="@(LauncherScripts)" DestinationFolder="$(DshGuiDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="Exists('$(DshDevDir)')" SourceFiles="@(LauncherScripts)" DestinationFolder="$(DshDevDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="Exists('$(DshGuiDir)')" SourceFiles="@(DshLauncherOutput)" DestinationFolder="$(DshGuiDir)" SkipUnchangedFiles="false" />
+    <Copy Condition="Exists('$(DshGuiDir)')" SourceFiles="$(MSBuildProjectDirectory)\DSH_ICO.ico" DestinationFolder="$(DshGuiDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="Exists('$(DshGuiDir)')" SourceFiles="$(MSBuildProjectDirectory)\migrate-sessions.mjs" DestinationFolder="$(DshGuiDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="Exists('$(DshGuiDir)')" SourceFiles="$(MSBuildProjectDirectory)\dsh-compat-patch.mjs" DestinationFolder="$(DshGuiDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="Exists('$(DshGuiDir)')" SourceFiles="$(MSBuildProjectDirectory)\session-states.mjs" DestinationFolder="$(DshGuiDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="Exists('$(DshGuiDir)')" SourceFiles="$(MSBuildProjectDirectory)\repair-dsh-install.ps1" DestinationFolder="$(DshGuiDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="Exists('$(DshGuiDir)')" SourceFiles="$(MSBuildProjectDirectory)\bundle-manifest.json" DestinationFolder="$(DshGuiDir)" SkipUnchangedFiles="true" />
+    <ItemGroup Condition="Exists('$(DshGuiDir)')">
       <ContribFiles Include="$(MSBuildProjectDirectory)\contrib\**" />
     </ItemGroup>
-    <Copy SourceFiles="@(ContribFiles)" DestinationFolder="$(DshGuiDir)\contrib\%(RecursiveDir)" SkipUnchangedFiles="true" />
-    <MakeDir Directories="$(DshGuiDir)\texture" />
-	 <Copy SourceFiles="$(MSBuildProjectDirectory)\texture\Background_0.png" DestinationFolder="$(DshGuiDir)\texture" SkipUnchangedFiles="true" />
-    <Copy SourceFiles="$(MSBuildProjectDirectory)\texture\Background_1.png" DestinationFolder="$(DshGuiDir)\texture" SkipUnchangedFiles="true" />
-	  <Copy SourceFiles="$(MSBuildProjectDirectory)\texture\CurrentDaytime.png" DestinationFolder="$(DshGuiDir)\texture" SkipUnchangedFiles="true" />
-	  <Copy SourceFiles="$(MSBuildProjectDirectory)\texture\CurrentNight.png" DestinationFolder="$(DshGuiDir)\texture" SkipUnchangedFiles="true" />
+    <Copy Condition="Exists('$(DshGuiDir)')" SourceFiles="@(ContribFiles)" DestinationFolder="$(DshGuiDir)\contrib\%(RecursiveDir)" SkipUnchangedFiles="true" />
+    <MakeDir Condition="Exists('$(DshGuiDir)')" Directories="$(DshGuiDir)\texture" />
+    <!-- texture 下所有素材（背景 + 悬浮球精灵图等）全量递归同步到打包根（子目录分组场景不缺文件） -->
+    <ItemGroup>
+      <TextureFiles Include="$(MSBuildProjectDirectory)\texture\**" />
+    </ItemGroup>
+    <Copy Condition="Exists('$(DshGuiDir)')" SourceFiles="@(TextureFiles)" DestinationFolder="$(DshGuiDir)\texture\%(RecursiveDir)" SkipUnchangedFiles="true" />
 
+    <!-- 同步 E 盘开发签出（日常使用入口）。运行中的旧进程会锁住 exe/dll：先改名再拷入，无需中断。
+         与打包根同一套清单——此前漏了 dsh-compat-patch/migrate-sessions/repair 脚本与 ico/texture，E 根会用到过期副本。 -->
+    <Exec Condition="Exists('$(DshDevDir)')" IgnoreExitCode="true"
+          Command="powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;foreach ($f in 'DSH-Launcher.exe','DSH-Launcher.dll','DSH-Launcher.pdb') { $p = '$(DshDevDir)' + '\' + $f; $old = $p + '.old'; if (Test-Path $old) { Remove-Item $old -Force -ErrorAction SilentlyContinue }; if (Test-Path $p) { Move-Item $p $old -Force -ErrorAction SilentlyContinue } }&quot;" />
+    <Copy Condition="Exists('$(DshDevDir)')" SourceFiles="@(DshLauncherOutput)" DestinationFolder="$(DshDevDir)" SkipUnchangedFiles="false" ContinueOnError="WarnAndContinue" />
+    <Copy Condition="Exists('$(DshDevDir)')" SourceFiles="$(MSBuildProjectDirectory)\DSH_ICO.ico" DestinationFolder="$(DshDevDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="Exists('$(DshDevDir)')" SourceFiles="$(MSBuildProjectDirectory)\migrate-sessions.mjs" DestinationFolder="$(DshDevDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="Exists('$(DshDevDir)')" SourceFiles="$(MSBuildProjectDirectory)\dsh-compat-patch.mjs" DestinationFolder="$(DshDevDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="Exists('$(DshDevDir)')" SourceFiles="$(MSBuildProjectDirectory)\session-states.mjs" DestinationFolder="$(DshDevDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="Exists('$(DshDevDir)')" SourceFiles="$(MSBuildProjectDirectory)\repair-dsh-install.ps1" DestinationFolder="$(DshDevDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="Exists('$(DshDevDir)')" SourceFiles="$(MSBuildProjectDirectory)\bundle-manifest.json" DestinationFolder="$(DshDevDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="Exists('$(DshDevDir)')" SourceFiles="@(ContribFiles)" DestinationFolder="$(DshDevDir)\contrib\%(RecursiveDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="Exists('$(DshDevDir)')" SourceFiles="@(TextureFiles)" DestinationFolder="$(DshDevDir)\texture\%(RecursiveDir)" SkipUnchangedFiles="true" />
+
+    <!-- 锁死绑定插件的随包副本必须与源码同步——否则旧 bundled 会在完整性修复时把新安装回滚成旧版（D/E 两个根目录都同步）。
+         三个 @k-launcher 自研插件一个都不能少：漏了 dsh-subagent-model-switcher 时它的随包副本会在两次打包之间悄悄过期。 -->
+    <ItemGroup>
+      <BundledAdapterSrc Include="$(MSBuildProjectDirectory)\dsh-launcher-adapter\**" />
+      <BundledAutoContinueSrc Include="$(MSBuildProjectDirectory)\dsh-auto-continue\**" />
+      <BundledModelSwitcherSrc Include="$(MSBuildProjectDirectory)\dsh-subagent-model-switcher\**" />
+    </ItemGroup>
+    <Copy Condition="Exists('$(DshGuiDir)')" SourceFiles="@(BundledAdapterSrc)" DestinationFolder="$(DshGuiDir)\bundled\plugins\node_modules\@k-launcher\dsh-launcher-adapter\%(RecursiveDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="Exists('$(DshGuiDir)')" SourceFiles="@(BundledAutoContinueSrc)" DestinationFolder="$(DshGuiDir)\bundled\plugins\node_modules\@k-launcher\dsh-auto-continue\%(RecursiveDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="Exists('$(DshGuiDir)')" SourceFiles="@(BundledModelSwitcherSrc)" DestinationFolder="$(DshGuiDir)\bundled\plugins\node_modules\@k-launcher\dsh-subagent-model-switcher\%(RecursiveDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="Exists('$(DshDevDir)')" SourceFiles="@(BundledAdapterSrc)" DestinationFolder="$(DshDevDir)\bundled\plugins\node_modules\@k-launcher\dsh-launcher-adapter\%(RecursiveDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="Exists('$(DshDevDir)')" SourceFiles="@(BundledAutoContinueSrc)" DestinationFolder="$(DshDevDir)\bundled\plugins\node_modules\@k-launcher\dsh-auto-continue\%(RecursiveDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="Exists('$(DshDevDir)')" SourceFiles="@(BundledModelSwitcherSrc)" DestinationFolder="$(DshDevDir)\bundled\plugins\node_modules\@k-launcher\dsh-subagent-model-switcher\%(RecursiveDir)" SkipUnchangedFiles="true" />
   </Target>
 
 </Project>
