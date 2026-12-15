@@ -34,3 +34,17 @@ desc_*.md
 DS_ICO_OLD.ico
 DSH_ICO.ico
 /D
+
+# 本机审查记录、调查笔记与发布暂存区
+/audit/
+/.publish/
+/review-*.md
+/*audit-report.md
+/PLAN.md
+/DSH项目源码功能全景报告.md
+# 未使用的旧资源及生成预览的中间文件
+/CurrentDaytime.png
+/screenshots/ui_boot_night.png
+/screenshots/ui_versions_night.png
+/artboards/rendered/*-slider.png
+/artboards/*.zip

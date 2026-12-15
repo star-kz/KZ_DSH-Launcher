@@ -17,7 +17,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <None Remove="CurrentDaytime.png" />
     <Content Include="migrate-sessions.mjs" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="dsh-compat-patch.mjs" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="session-states.mjs" CopyToOutputDirectory="PreserveNewest" />
@@ -30,7 +29,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- 注意: 根目录 CurrentDaytime.png 不嵌入资源——代码从 texture\ 目录按文件加载(昼夜切换走文件系统)，嵌入是死资源 -->
     <Resource Include="DSH_ICO.ico" />
     <Resource Include="artwork/*.png" />
     <EmbeddedResource Include="release-tools/release-public.xml" LogicalName="Launcher.ReleaseKey" />
